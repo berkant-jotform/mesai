@@ -178,6 +178,53 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
     } finally { await p.ctx.close(); }
   });
 
+  await test('Split month: both Saydam views show overtime and the Friday start survives reload', async () => {
+    const db = {
+      '1001': {
+        '2026-11': [wk('2026-11-30', [['09:13:00', 'G'], ['18:20:00', 'Ç']])],
+        '2026-12': [
+          wk('2026-12-01', [['08:15:30', 'G'], ['18:15:00', 'Ç']], { officialMinutes: 600 }),
+          wk('2026-12-02', [['08:50:30', 'G']], { today: true })
+        ]
+      }
+    };
+    const p = await page(Date.UTC(2026, 11, 2, 11, 14, 35), { seed: seedFor({}, { theme: 'saydam' }) });
+    try {
+      await p.evaluate(d => { portal.setDB(d); portal.open(); }, db);
+      await click(p);
+      await until(p, async () => (await st(p)).period === '2026-12' && !(await st(p)).job && /Kas 9 sa · ✓/.test(await sh(p, '[data-month-split]') || ''), 15000, 'both months loaded');
+      assert.match(await sh(p, '[data-month-bank]'), /\+1:00 fazladan çalışma · Aralık/);
+      assert.match(await sh(p, '.sy-friday'), /Cuma planı: 17:00/);
+      assert.equal(await sh(p, '.sy-hero .sy-big'), '17:51');
+      assert.match(await sh(p, '.sy-day[data-v="0"]'), /9:07/);
+      assert.match(await sh(p, '.sy-foot'), /21:24.*23 sa 36 dk.*Cum 17:00/);
+      await p.locator(H + '.vseg button[data-v="kum"]').click();
+      assert.match(await sh(p, '.sy-kum'), /Pzt 9:00/);
+      assert.match(await sh(p, '.sy-knote'), /hedefe sayılan 21:24/);
+      assert.match(await sh(p, '[data-month-bank]'), /\+1:00 fazladan çalışma · Aralık/);
+      assert.match(await sh(p, '.sy-friday'), /Cuma planı: 17:00/);
+      await p.locator(H + '.lx').click();
+      await p.locator(H + '.T-compact').waitFor();
+      assert.match(await sh(p, '[data-month-bank]'), /\+1:00 fazladan çalışma · Aralık/);
+      assert.match(await sh(p, '.sy-friday'), /Cuma planı: 17:00/);
+      const fridayPlan = p.locator(H + 'button.sy-friday');
+      assert.match(await fridayPlan.getAttribute('aria-label'), /Giriş 09:00/);
+      await fridayPlan.click();
+      assert.equal(await p.locator(H + '.sy-bar [data-e="s"]').inputValue(), '09:00');
+      await p.locator(H + '.sy-bar [data-e="s"]').fill('08:30');
+      await p.locator(H + '.sy-bar [data-e="s"]').press('Enter');
+      await p.locator(H + '.sy-day[data-v="2"]').click();
+      assert.match(await sh(p, '.sy-friday'), /Cuma planı: 16:30/);
+      assert.match(await fridayPlan.getAttribute('aria-label'), /Giriş 08:30/);
+      await p.waitForFunction(() => JSON.parse(localStorage.getItem('mesai.v3')).ppl['1001']?.plan?.['2026-12-04']?.s === 510);
+      await p.reload();
+      await p.evaluate(d => { portal.setDB(d); portal.open(); }, db);
+      await click(p); await ready(p);
+      assert.match(await sh(p, '.sy-friday'), /Cuma planı: 16:30/);
+      assert.match(await sh(p, '[data-month-bank]'), /\+1:00 fazladan çalışma · Aralık/);
+    } finally { await p.ctx.close(); }
+  });
+
   await test('Split month: Şimdi çıksam offers no December make-up day for November', async () => {
     const db = JSON.parse(JSON.stringify(DB));
     db['1001']['2026-11'].push(wk('2026-11-30', [['09:00:00', 'G']], { today: true }));

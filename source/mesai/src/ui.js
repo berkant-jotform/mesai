@@ -451,6 +451,10 @@
     return v.periods && v.periods.find(function (p) { return p.month === C.mkey(r.date); });
   }
   function samePeriod(v, a, b) { return !v.periods || C.mkey(a.date) === C.mkey(b.date); }
+  function bankLabel(v) {
+    var t = L();
+    return '+' + hm(v.bank) + ' ' + t.bank.toLowerCase() + (v.periods ? ' · ' + t.monL[new Date(v.now).getUTCMonth()] : '');
+  }
   function planning(v) {
     if (!v || !v.thisWeek) return null;
     var row = v.rows[st.sel];
@@ -721,9 +725,9 @@
       out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = v.thisWeek ? weekLbl(v) : hm(v.done);
       var ab = v.absorber;
       if (ab && ab.held) out.tags.push({ l: t.earliest + ' ' + clk(ab.end), k: 'gold' });
-      if (v.bank > 0) out.tags.push({ l: '+' + hm(v.bank) + ' ' + t.bank.toLowerCase(), k: 'ok' });
+      if (v.bank > 0) out.tags.push({ l: bankLabel(v), k: 'ok' });
       if (v.ooo) out.tags.push({ l: 'OOO ' + hm(v.ooo), k: 'gray' });
-      out.detail = v.thisWeek && v.bank > 0 ? t.bankNote : '';
+      out.detail = v.thisWeek && v.bank > 0 && !v.periods ? t.bankNote : '';
       if (a && a.err) { out.kicker = t.ask; out.big = '?'; out.detail = a.err; out.tags = []; }
       return out;
     }
@@ -733,7 +737,7 @@
       var ab2 = v.absorber;
       if (row && ab2 && row.key !== ab2.key && row.end && !row.credit) { out.kicker = fill(A2.whenDay, { d: dN }); out.big = clk(row.end); out.detail = row.planned ? '' : hm(row.plan, true); }
       else { out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = weekLbl(v); if (ab2 && ab2.held) out.tags.push({ l: t.earliest + ' ' + clk(ab2.end), k: 'gold' }); }
-      if (v.bank > 0) out.tags.push({ l: '+' + hm(v.bank) + ' ' + t.bank.toLowerCase(), k: 'ok' });
+      if (v.bank > 0) out.tags.push({ l: bankLabel(v), k: 'ok' });
     } else if (it.kind === 'remaining') { out.kicker = A2.remaining; out.big = dur(v.remaining, true); out.detail = hm(v.done) + ' / ' + hrs(v.W) + ' ' + t.h; }
     else if (it.kind === 'reset') { out.kicker = A2.reset; out.big = leaveOf(pv); }
     else if (it.kind === 'plan' || it.kind === 'arrive' || it.kind === 'length') { out.kicker = dN; out.big = clk(row.start) + ' → ' + clk(row.end, row.date); out.detail = hm(row.plan, true) + (row.flags.indexOf('coreStart') >= 0 ? ' · ' + t.flags.coreStart : row.held ? ' · ' + fill(t.held, { t: mm(v.cfg.coreE) }) : ''); }
@@ -810,7 +814,8 @@
       }
     }
     var adjustment = planned || daily;
-    var pocketNote = [adjustment && dayBalance(adjustment), friday && v.shortfall && t.pkGap + ': ' + hm(v.shortfall, true)].filter(Boolean).join(' · ');
+    var pocketNote = [adjustment && dayBalance(adjustment), friday && v.shortfall && t.pkGap + ': ' + hm(v.shortfall, true),
+      v && v.periods && v.bank > 0 && bankLabel(v)].filter(Boolean).join(' · ');
     var pct = v && v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 0;
     return '<div class="pk themed-pocket" data-drag><div class="pocket-heading"><span class="dot' + (liveOf(v) ? ' on' : '') + '"></span><a class="pocket-brand" href="'+esc(updateHref())+'" target="_blank" rel="noopener">Mesai <small>v'+VERSION+'</small></a><span class="sp"></span><button class="ib" data-a="cmpx" aria-label="'+t.expand+'" title="'+t.expand+'">'+ic('exp',15)+'</button><button class="ib" data-a="close" aria-label="'+L().closeMesai+'" title="'+L().closeMesai+'">'+ic('x',15)+'</button></div><div class="pocket-values"><span class="pkv"><small>'+esc(lbl)+'</small><b>'+esc(big)+'</b></span><span class="pkv f"><small>'+esc(fLabel)+'</small><b>'+esc(f||'—')+'</b></span></div>'+(pocketNote || planned ? '<div class="plan-pocket">'+esc(pocketNote || planned.goal)+'</div>':'')+'<div class="pocket-meter" role="progressbar" aria-label="'+t.week+'" aria-valuenow="'+pct+'" aria-valuemin="0" aria-valuemax="100"><i class="pkbar" style="width:'+pct+'%"></i></div></div>';
   }
@@ -834,7 +839,8 @@
     else body = '<div class="k">' + (v.thisWeek ? t.today : t.week) + '</div><div class="bb" style="font-size:32px">' + (v.thisWeek ? '—' : hm(v.done)) + '</div>';
     var pct = v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 100;
     var f = exitForecast(v, planned ? planned.row : td);
-    var stats = '<div class="cst"><div><small>' + t.remaining + '</small><b>' + hm(v.remaining, true) + '</b></div>' +
+    var stats = '<div class="cst"><div><small>' + t.remaining + '</small><b>' + hm(v.remaining, true) + '</b>' +
+      (v.periods && v.bank > 0 ? '<small class="exit-detail">' + esc(bankLabel(v)) + '</small>' : '') + '</div>' +
       '<div><small>' + esc(f.label) + '</small><b style="color:var(--goldInk)">' + esc(f.time) + '</b>' + (f.detail ? '<small class="exit-detail">' + esc(f.detail) + '</small>' : '') + '</div>' +
       '<div><small>' + t.week + '</small><b>%' + pct + '</b></div></div>';
     var mx = Math.max(v.cfg.D * MIN, Math.max.apply(null, v.rows.slice(0, 5).map(function (r) { return Math.max(r.val || 0, r.count || 0); })));
@@ -867,6 +873,7 @@
         return t.mon[+p.month.slice(5) - 1] + ' ' + hrs(p.target) + ' ' + t.h + ' · ' +
           (p.done >= p.target ? '✓' : dur(p.target - p.done, true) + (S.ui.lang === 'en' ? ' left' : ' kaldı'));
       }).join('  /  ')) + '</span>');
+      if (v.periods && v.bank > 0) out.push('<span class="pill ok" data-month-bank>' + esc(bankLabel(v)) + '</span>');
       v.rows.forEach(function (r) {
         if (!r.mismatch) return;
         out.push('<button class="pill ' + (r.mismatch.use === 'raw' ? 'gold' : 'gray') + '" data-a="sel" data-v="' + r.dow + '" title="' + esc(t.flags.mismatch) + '">⚠ ' + esc(fill(t.mismPill, { d: t.days[r.dow] + ' ' + new Date(r.date).getUTCDate(), p: hm(r.mismatch.portal), r: hm(r.mismatch.raw) })) + '</button>');
@@ -931,7 +938,7 @@
       var f = exitForecast(v, planned ? planned.row : td);
       if (moveLink) {
         var linkDay = planned.row === planned.source ? planned.related : planned.source;
-        var repeated = f.label === t.daysL[4] && linkDay && linkDay.dow === 4 && f.time === clk(plannedEnd(v, linkDay), linkDay.date);
+        var repeated = f.friday && linkDay && linkDay.dow === 4 && f.time === clk(plannedEnd(v, linkDay), linkDay.date);
         out += '<div class="sec plan-week"><div class="k">' + esc(f.label) + '</div>' + planLink(v, planned) +
           (repeated ? '' : '<div class="k">' + esc(f.time) + '</div>') + '</div>';
       } else out += '<div class="sec">' + forecastSlot(f, 28) + '</div>';
@@ -1307,7 +1314,7 @@
         esc(f.label) + '</span><b style="font-size:20px;color:var(--accInk)">' + esc(f.time) + '</b></div>' +
         (f.detail ? '<div class="k exit-detail">' + esc(f.detail) + '</div>' : '') + '</div>';
     }
-    if (v.bank > 0) out += '<div class="card2" style="display:flex;align-items:center;gap:10px;background:var(--goldSoft);border:1px solid var(--goldLine)"><span class="coin">+' + Math.round(v.bank / MIN) + '</span><div class="k" style="line-height:1.35"><b style="color:var(--ink);font-size:13px">' + t.bank + ' ' + hm(v.bank) + '</b><br>' + t.bankNote + '</div></div>';
+    if (v.bank > 0 && !v.periods) out += '<div class="card2" style="display:flex;align-items:center;gap:10px;background:var(--goldSoft);border:1px solid var(--goldLine)"><span class="coin">+' + Math.round(v.bank / MIN) + '</span><div class="k" style="line-height:1.35"><b style="color:var(--ink);font-size:13px">' + t.bank + ' ' + hm(v.bank) + '</b><br>' + t.bankNote + '</div></div>';
     if (v.thisWeek) out += '<button class="btn" data-a="rev" style="justify-content:center">' + ic('rev', 14) + t.reverse + '</button>';
     return '<div class="rp">' + out + '</div>';
   }
@@ -1430,7 +1437,7 @@
     var pct = v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 100, ppct = v.thisWeek && v.W ? Math.max(0, Math.min(100 - pct, Math.round((v.total - v.done) / v.W * 100))) : 0, f = v.thisWeek ? forecastText(v) : null;
     var foot = '<div class="sy-foot"><div class="ft">' + (v.thisWeek ? t.thisWeek : t.week) + '</div><div class="fn">' + hm(v.done) + ' <small>/ ' + hrs(v.W) + ' ' + t.h + '</small></div>' +
       '<div class="sy-meter" role="progressbar" aria-label="' + esc(t.week) + '" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"><u style="width:' + pct + '%"></u><u class="g" style="left:' + pct + '%;width:' + ppct + '%"></u></div>' +
-      '<div class="fe">' + t.remaining + ' <b>' + dur(v.remaining, true) + '</b>' + (f ? '<br>' + fcLbl(v) + ' <b' + (v.shortfall ? ' class="warnc"' : '') + '>' + esc(f.big) + '</b>' + (v.bank>0 ? '<br><span class="fsub">+' + hm(v.bank) + ' ' + esc(t.bank.toLowerCase()) + '</span>' : '') : '') + '</div>' +
+      '<div class="fe">' + t.remaining + ' <b>' + dur(v.remaining, true) + '</b>' + (f ? '<br>' + fcLbl(v) + ' <b' + (v.shortfall ? ' class="warnc"' : '') + '>' + esc(f.big) + '</b>' + (!v.periods && v.bank > 0 ? '<br><span class="fsub">' + esc(bankLabel(v)) + '</span>' : '') : '') + '</div>' +
       '<div class="fe">' + t.target + ' ' + hrs(v.cfg.W * MIN) + (v.ooo ? ' + OOO ' + hm(v.ooo) + ' = ' + hrs(v.W) : '') + ' ' + t.h + ' · <button class="lnk" data-a="set">' + t.core + ' ' + mm(v.cfg.coreS) + '–' + mm(v.cfg.coreE) + '</button></div>' + (v.thisWeek ? '<div class="fe"><button class="lnk" data-a="wreset">' + syIc('reset') + t.resetWeek + '</button></div>' : '') + releaseLink() + '</div>';
     var wk = syWeekLabel(w), lt = y.lights, cmp = tierOf() === 'compact';
     return '<aside class="sy-sb"><div class="sy-top" data-drag><div class="lights"><button class="lc" data-a="close" aria-label="' + esc(t.closeMesai) + '" title="' + esc(lt.close) + '"></button><button class="lm" data-a="min" aria-label="' + esc(lt.min) + '" title="' + esc(lt.min) + '"></button><button class="lx" data-a="' + (cmp ? 'cmpx' : 'cmp') + '" aria-label="' + esc(cmp ? t.expand : lt.cmp) + '" title="' + esc(cmp ? t.expand : lt.cmp) + ' (Alt+K)"></button></div>' +
@@ -1462,16 +1469,22 @@
     if (friday.credit) time = t.types[friday.type];
     else if (!friday.office) time = t.sy.offDay;
     else time = friday.past ? rec(friday.last) : clk(plannedEnd(v, friday), friday.date);
-    return { label: t.daysL[4], time: time };
+    var splitPlan = v.periods && friday.office && !friday.past;
+    var label = splitPlan ? (S.ui.lang === 'en' ? 'Friday plan' : 'Cuma planı') : t.daysL[4];
+    return { label: label, time: time, start: splitPlan && friday.start != null ? clk(friday.start, friday.date) : '' };
   }
   function syFridayLine(friday) {
-    return '<span class="sy-plan-week sy-friday">' + esc(friday.label) + ': <b>' + esc(friday.time) + '</b></span>';
+    var label = esc(friday.label) + ': <b>' + esc(friday.time) + '</b>';
+    if (!friday.start) return '<span class="sy-plan-week sy-friday">' + label + '</span>';
+    var hint = friday.label + ': ' + friday.time + ' · ' + L().in + ' ' + friday.start;
+    return '<button type="button" class="sy-plan-week sy-friday plan-jump" data-a="sel" data-v="4" title="' + esc(hint) +
+      '" aria-label="' + esc(hint) + '"><span>' + esc(friday.label) + ':</span> <b>' + esc(friday.time) + '</b><span aria-hidden="true">' + ic('r', 12) + '</span></button>';
   }
   function exitForecast(v, selected) {
     var t = L(), friday = fridayExit(v, selected), weekly = weekForecast(v);
     if (!friday) return weekly || { label: t.weekly, time: '—' };
     var detail = weekly && weekly.time !== t.days[4] + ' ' + friday.time ? weekly.label + ' · ' + weekly.time : '';
-    return { label: friday.label, time: friday.time, detail: detail };
+    return { label: friday.label, time: friday.time, detail: detail, friday: true };
   }
   function forecastSlot(f, size) {
     return '<div class="k">' + esc(f.label) + '</div><div class="big" style="color:var(--goldInk)' + (size ? ';font-size:' + size + 'px' : '') + '">' + esc(f.time) + '</div>' +
@@ -1642,7 +1655,8 @@
       '<path d="M94 72 C96 150 130 236 162 296" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".75"/><path d="M268 80 C264 140 240 200 214 250" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".5"/><path d="M94 570 C96 500 124 420 160 352" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".6"/>' +
       '<rect x="22" y="18" width="316" height="30" rx="15" fill="url(#syCp)" stroke="rgba(30,50,90,.2)" stroke-width=".8"/><rect x="36" y="22" width="288" height="7" rx="3.5" fill="#fff" opacity=".95"/><rect x="22" y="592" width="316" height="30" rx="15" fill="url(#syCp)" stroke="rgba(30,50,90,.2)" stroke-width=".8"/><rect x="36" y="596" width="288" height="7" rx="3.5" fill="#fff" opacity=".95"/></g>' +
       (small ? '' : labels) + '</svg>';
-    return '<div class="sy-kum"><div class="kt"><div class="sy-kday">' + t.daysL[r.dow] + ' ' + dl(r.date) + '</div>' + syHead(v, r) + '<div class="sy-knote">' + esc(fill(y.kumNote, { l: dur(left, true), d: hm(done) })) + (showFinish ? ' ' + y.lastDrop + ': <b>' + esc(f.big) + '</b>.' : '') + '</div>' +
+    var note = w.periods ? (S.ui.lang === 'en' ? '{l} left on top, {d} counted toward the target below.' : 'Üstte kalan {l}, altta hedefe sayılan {d}.') : y.kumNote;
+    return '<div class="sy-kum"><div class="kt"><div class="sy-kday">' + t.daysL[r.dow] + ' ' + dl(r.date) + '</div>' + syHead(v, r) + '<div class="sy-knote">' + esc(fill(note, { l: dur(left, true), d: hm(done) })) + (showFinish ? ' ' + y.lastDrop + ': <b>' + esc(f.big) + '</b>.' : '') + '</div>' +
       '<div class="sy-legend"><span><i class="l-fg"></i>' + t.legend.office + '</span><span><i class="l-pl"></i>' + t.legend.plan + '</span><span><i class="l-off"></i>' + t.legend.credit + '</span><span><i class="l-gap"></i>' + y.unplanned.toLowerCase() + '</span></div></div>' + '<div class="sy-kum-visual">' + svg + shortLabels + '<div class="kum-caption">'+esc(t.days[r.dow])+' · '+hm(syVal(r,v)[0])+'</div></div></div>';
   }
   function syBar(v, r) {

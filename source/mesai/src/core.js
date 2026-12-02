@@ -329,10 +329,14 @@ var MesaiCore = (function () {
         if (r.end - r.date > DAY) r.late = true;
       }
     });
-    var bank = 0;
-    rows.forEach(function (r) { if (!split && r.past && r.office && r.actual > 0) bank += r.actual - (Dm - r.half); });
+    var bank = 0, activeMonth = mkey(today);
+    rows.forEach(function (r) {
+      if (r.past && r.office && r.actual > 0 && (!split || mkey(r.date) === activeMonth)) {
+        bank += inMonth(r, r.first, r.actual) - (Dm - r.half);
+      }
+    });
     var balance = 0;
-    rows.forEach(function (r) { if (r.past && (!split || mkey(r.date) === mkey(today))) balance += r.earned - (r.workday ? Dm : 0); });
+    rows.forEach(function (r) { if (r.past && (!split || mkey(r.date) === activeMonth)) balance += r.earned - (r.workday ? Dm : 0); });
     rows.forEach(function (r) { r.flags.forEach(function (f) { issues.push({ key: r.key, flag: f, month: mkey(r.date) }); }); });
     var td = rows.filter(function (r) { return r.today; })[0] || null;
     var milestone = td && td.first != null && td.office ? td.first + Dm - td.half : null;

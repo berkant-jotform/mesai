@@ -28,11 +28,30 @@ ok('November 30 has a 9 h target and December has 36 h', () => {
     assert.deepStrictEqual(w.periods.map(p => p.target / H), [9, 36]);
     assert.equal(w.rows[0].actual / H, worked);
     assert.equal(w.rows[0].earned / H, Math.min(worked, 9));
+    assert.equal(w.bank, 0);
     assert.equal(w.rows[4].plan / H, 9);
     assert.equal(w.shortfall / H, Math.max(0, 9 - worked));
     assert.equal(w.total / H, 36 + Math.min(worked, 9));
     assert.equal(Boolean(w.hit), worked >= 9);
   }
+});
+
+ok('split week keeps December overtime and excludes November overtime from Friday', () => {
+  const now = U('02.12.2026 10:53'), wed = '2026-12-02', fri = '2026-12-04';
+  const d = data({
+    days: {
+      '2026-11-30': day('30.11.2026', '08:00', '19:00', 660),
+      '2026-12-01': day('01.12.2026', '08:00', '18:00', 600)
+    },
+    events: { [wed]: [ev('02.12.2026 09:00', 'G')] }
+  });
+  const w = C.week(d, now);
+  assert.equal(w.bank, H);
+  assert.equal(w.rows[0].earned, 9 * H);
+  assert.equal(clk(w.rows[4].end), '17:00');
+  assert.equal(clk(C.week(d, now, {}, { plan: { [wed]: { e: 1140 } } }).rows[4].end), '16:00');
+  assert.equal(clk(C.week(d, now, {}, { plan: { [fri]: { s: 510 } } }).rows[4].end), '16:30');
+  assert.equal(clk(C.week(d, now, {}, { ooo: { [wed]: { m: 30 } } }).rows[4].end), '17:30');
 });
 
 ok('September 27 h and October 18 h allow an 11 h / 7 h finish within October', () => {

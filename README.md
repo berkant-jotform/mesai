@@ -4,6 +4,11 @@ ARGE Portal çalışma saatlerini hesapla ve haftanı planla. / Calculate work h
 
 **Version:** [version.json](version.json) · Tarayıcı yer işareti aracı. Önizleme örnek veri kullanır; gerçek portal hesabı gerektirmez.
 
+## 3.6.9
+
+- Ay değişen haftalarda o ayın fazla çalışma süresi yeniden görünüyor. Kum saati, toplamın ne kadarının hedefe sayıldığını gösteriyor.
+- Saydam’da **Cuma planı**na tıklayarak tahminde kullanılan giriş saatini görebilir ve değiştirebilirsin.
+
 ## 3.6.8
 
 - İki aya yayılan bir haftada hedef, her aya düşen iş günü sayısına göre bölünür. Mesela 30 Kasım haftasında Kasım için 9, Aralık için 36 saat gerekir.
