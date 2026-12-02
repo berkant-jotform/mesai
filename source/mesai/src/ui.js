@@ -447,18 +447,22 @@
   function planRecordNote(row, en) {
     return row.actual > 0 ? (en ? 'Recorded hours are kept' : 'Gerçekleşen saatler korunur') : row.today && row.first == null ? L().noEntry : '';
   }
+  function periodOf(v, r) {
+    return v.periods && v.periods.find(function (p) { return p.month === C.mkey(r.date); });
+  }
+  function samePeriod(v, a, b) { return !v.periods || C.mkey(a.date) === C.mkey(b.date); }
   function planning(v) {
     if (!v || !v.thisWeek) return null;
     var row = v.rows[st.sel];
     if (!row || !row.office || row.past || row.end == null) return null;
-    var change = st.planChange, plans = v.p.plan;
+    var change = st.planChange, plans = v.p.plan, period = periodOf(v, row), absorber = period ? period.absorber : v.absorber;
     var pinned = function (r) { var p = plans[r.key]; return r.office && !r.past && p && (p.e != null || p.m != null); };
     var source = change && change.person === st.person && change.week === v.ws && v.rows[change.day];
     var related = source && v.rows[change.related];
-    if (!related || !pinned(related)) related = v.absorber;
+    if (!related || !samePeriod(v, row, related) || !pinned(related)) related = absorber;
     if (!source || !pinned(source) || (row !== source && row !== related)) {
       source = pinned(row) ? row : null;
-      related = v.absorber;
+      related = absorber;
     }
     if (!row.future && !pinned(row) && !(source && row.auto)) return null;
     var en = S.ui.lang === 'en', t = L(), exit = plannedEnd(v, row);
@@ -481,14 +485,15 @@
     var friday = glassRow && fridayExit(v, glassRow);
     var surface = glassRow ? '<div class="plan-link sy-plan-links sy-gl">' : '<div class="plan-link">';
     if (!p || !p.source) return friday ? surface + syFridayLine(friday) + '</div>' : '';
-    var t = L(), en = S.ui.lang === 'en', other = p.row === p.source ? p.related : p.source;
+    var t = L(), en = S.ui.lang === 'en', other = p.row === p.source ? p.related : p.source, period = periodOf(v, p.source);
+    var absorber = period ? period.absorber : v.absorber;
     var gap = v.shortfall > 1000 ? (en ? 'Weekly plan is ' + planDuration(v.shortfall) + ' short' : 'Haftalık hedefe ' + planDuration(v.shortfall) + ' eksik') : '';
     var change = st.planChange, before = change && change.person === st.person && change.week === v.ws && change.day === p.source.dow && other && change.ends[other.dow];
     var diff = before && Math.round((other.end - before) / MIN) * MIN;
-    var label = other && (t.daysL[other.dow] + ' · ' + (other === p.source ? (en ? 'Your exit' : 'Planladığın çıkış') : hrs(v.W) + (en ? ' h plan' : ' saat için')));
+    var label = other && (t.daysL[other.dow] + ' · ' + (other === p.source ? (en ? 'Your exit' : 'Planladığın çıkış') : hrs(period ? period.target : v.W) + (en ? ' h plan' : ' saat için')));
     var choices = v.rows.filter(function (r) {
       var plan = v.p.plan[r.key];
-      return r.office && !r.past && (!plan || (plan.e == null && plan.m == null));
+      return samePeriod(v, p.source, r) && r.office && !r.past && (!plan || (plan.e == null && plan.m == null));
     });
     var time = other && other.end != null ? clk(plannedEnd(v, other), other.date) : null;
     var shift = diff && other !== p.source ? planDuration(Math.abs(diff)) + (diff > 0 ? (en ? ' later' : ' daha geç') : (en ? ' earlier' : ' daha erken')) : '';
@@ -498,9 +503,9 @@
       esc(glassRow ? t.daysL[other.dow] : label) + (!glassRow && shift ? '<small>' + esc(shift) + '</small>' : '') +
       '</span><b>' + esc(time) + '</b><span aria-hidden="true">' + (glassRow ? ic('r', 12) : '›') + '</span></button>' : '';
     var forecast = friday && (!time || other.dow !== 4) ? syFridayLine(friday) : '';
-    var choice = choices.length > 1 && p.row === p.source && p.related === v.absorber ? '<label class="plan-choice">' + (en ? 'Balance on' : 'Telafi günü') +
+    var choice = choices.length > 1 && p.row === p.source && p.related === absorber ? '<label class="plan-choice">' + (en ? 'Balance on' : 'Telafi günü') +
       '<select data-e="balance" aria-label="' + (en ? 'Balance on' : 'Telafi günü') + '">' + choices.map(function (r) {
-        return '<option value="' + r.dow + '"' + (r === v.absorber ? ' selected' : '') + '>' + t.daysL[r.dow] + '</option>';
+        return '<option value="' + r.dow + '"' + (r === absorber ? ' selected' : '') + '>' + t.daysL[r.dow] + '</option>';
       }).join('') + '</select></label>' : '';
     if (!jump && !forecast && !choice && !gap) return '';
     return surface + jump + forecast + (gap ? '<div class="plan-warning">' + esc(gap) + '</div>' : '') + choice + '</div>';
@@ -583,7 +588,7 @@
     else if (intent.kind === 'leaveAt' || intent.kind === 'leaveNow') {
       var e = intent.kind === 'leaveNow' ? Math.ceil(minOf(now, C.dayStart(now))) : intent.e;
       s2.plan[key] = Object.assign({}, s2.plan[key], { e: e, softCore: true }); delete s2.types[key];
-      var cand = v.rows.filter(function (r) { return !r.past && r.office && r.key !== key && !(s2.plan[r.key] && s2.plan[r.key].e != null); });
+      var cand = v.rows.filter(function (r) { return !r.past && r.office && r.key !== key && samePeriod(v, row, r) && !(s2.plan[r.key] && s2.plan[r.key].e != null); });
       var after = cand.filter(function (r) { return r.dow > intent.day; }), before = cand.filter(function (r) { return r.dow < intent.day; });
       var pick = (intent.kind === 'leaveNow' ? after[after.length - 1] : (before[before.length - 1] || after[after.length - 1])) || null;
       if (pick) opts.absorb = pick.key;
@@ -858,6 +863,10 @@
     if (v && st.code === 'loading' && !st.job) out.push('<span class="pill gray"><span class="spin"></span>' + t.loading + '</span>');
     if (st.paged) out.push('<span class="pill bad">' + t.paged + '</span>');
     if (v) {
+      if (v.periods) out.push('<span class="pill gray" data-month-split>' + esc(v.periods.map(function (p) {
+        return t.mon[+p.month.slice(5) - 1] + ' ' + hrs(p.target) + ' ' + t.h + ' · ' +
+          (p.done >= p.target ? '✓' : dur(p.target - p.done, true) + (S.ui.lang === 'en' ? ' left' : ' kaldı'));
+      }).join('  /  ')) + '</span>');
       v.rows.forEach(function (r) {
         if (!r.mismatch) return;
         out.push('<button class="pill ' + (r.mismatch.use === 'raw' ? 'gold' : 'gray') + '" data-a="sel" data-v="' + r.dow + '" title="' + esc(t.flags.mismatch) + '">⚠ ' + esc(fill(t.mismPill, { d: t.days[r.dow] + ' ' + new Date(r.date).getUTCDate(), p: hm(r.mismatch.portal), r: hm(r.mismatch.raw) })) + '</button>');
@@ -1220,18 +1229,18 @@
     if (!v.thisWeek) return '';
     var t = L(), rv = st.rev, en = S.ui.lang === 'en', arrival = rv.mode === 'in';
     var available = v.rows.filter(function (r) { return !r.past && r.office; });
+    var balanceDays = [];
     var validDay = function (day) { return available.some(function (r) { return r.dow === day; }); };
     if (available.length) {
       if (!validDay(rv.day)) rv.day = available[available.length - 1].dow;
       if (!validDay(rv.day2)) rv.day2 = available[0].dow;
-      if (!validDay(rv.from) || rv.day === rv.from) {
-        var other = available.filter(function (r) { return r.dow !== rv.day; }).pop();
-        if (other) rv.from = other.dow;
-      }
+      balanceDays = available.filter(function (r) { return r.dow !== rv.day && samePeriod(v, v.rows[rv.day], r); });
+      if (!balanceDays.some(function (r) { return r.dow === rv.from; })) rv.from = balanceDays.length ? balanceDays[balanceDays.length - 1].dow : rv.day;
     }
     var controls = function (label, field) { return '<label><span class="k">' + esc(label) + '</span>' + field + '</label>'; };
-    var day = function (key, selected, skip) {
-      return '<select data-e="' + key + '">' + available.filter(function (r) { return r.dow !== skip; }).map(function (r) {
+    var day = function (key, selected) {
+      var options = key === 'rf' ? balanceDays : available;
+      return '<select data-e="' + key + '"' + (options.length ? '' : ' disabled') + '>' + options.map(function (r) {
         return '<option value="' + r.dow + '"' + (r.dow === selected ? ' selected' : '') + '>' + t.daysL[r.dow] + '</option>';
       }).join('') + '</select>';
     };
@@ -1253,7 +1262,8 @@
       }
     } else if (available.length > 1 && !arrival) {
       fields = controls(en ? 'Leave on' : 'Çıkacağın gün', day('rd', rv.day)) + controls(t.out, time('rt')) +
-        controls(en ? 'Balance on' : 'Telafi günü', day('rf', rv.from, rv.day));
+        controls(en ? 'Balance on' : 'Telafi günü', day('rf', rv.from));
+      if (!balanceDays.length) notes.push(en ? 'Choose another workday in the same month.' : 'Telafi için aynı ayda başka bir iş günü gerekiyor.');
       draft = reverseDraft(v);
       if (draft) {
         var first = draft.rows[rv.day], second = draft.rows[rv.from];
@@ -1550,14 +1560,14 @@
     var t = L(), y = t.sy, Wt = w.W || 1, HH = 266, sc = function (ms) { return HH * Math.min(Math.max(ms, 0), Wt) / Wt; };
     var done = w.done, left = w.remaining, botY = 596 - sc(done), topY = 320 - sc(left), bot = '', top = '', Lb = [], Rb = [], cum = 0, fut = 0, gap = 0;
     w.rows.forEach(function (d) {
-      var c = (d.past || d.today || !w.thisWeek) ? d.count : 0; if (!(c > 0)) return;
+      var c = d.earned; if (!(c > 0)) return;
       var y0 = 596 - sc(cum); cum += c; var y1 = 596 - sc(cum), live = d.today && d.inside && w.thisWeek;
       bot += '<rect data-key="done-' + d.dow + '" class="band' + (st.sel === d.dow ? ' sel' : d.credit ? ' off' : d.dow % 2 ? '' : ' alt') + '" data-a="sel" data-v="' + d.dow + '" x="0" y="' + y1.toFixed(1) + '" width="360" height="' + Math.max(0, y0 - y1).toFixed(1) + '"/>';
       Lb.push({ key:'done-'+d.dow, m: (y0 + y1) / 2, d: d.dow, cls: st.sel === d.dow ? 'tsel' : live ? 'tnow' : '', t: t.days[d.dow] + ' ' + hm(c) });
     });
     if (w.thisWeek) w.rows.forEach(function (d) {
       if (d.past) return;
-      var add = d.today ? Math.max(0, (d.val || 0) - d.count) : (d.val || 0);
+      var add = d.projected;
       if (add <= 0 || fut >= left - 1e-9) return;
       var a0 = fut; fut = Math.min(left, fut + add);
       var y0 = 320 - sc(a0), y1 = 320 - sc(fut);
@@ -2118,10 +2128,10 @@
     }
     if (k === 'balance') {
       var vp = st.v, pp = planning(vp), to = vp && vp.rows[+el.value];
-      if (!pp || !pp.source || !to || to.past || !to.office || to === pp.source) return;
+      if (!pp || !pp.source || !to || to.past || !to.office || to === pp.source || !samePeriod(vp, pp.source, to)) return;
       rememberPlan(vp, pp.source.dow);
       mut(function (p) {
-        vp.rows.forEach(function (r) { if (p.plan[r.key]) delete p.plan[r.key].balance; });
+        vp.rows.forEach(function (r) { if (p.plan[r.key] && samePeriod(vp, pp.source, r)) delete p.plan[r.key].balance; });
         p.plan[pp.source.key].balance = to.key;
       });
       return;

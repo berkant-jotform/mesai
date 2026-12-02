@@ -21,6 +21,65 @@ ok('config defaults follow the handoff', () => {
   assert.equal(c.W, 2700); assert.equal(c.D, 540); assert.equal(c.cap, 0); assert.equal(c.coreS, 600); assert.equal(c.coreE, 960);
 });
 
+ok('November 30 has a 9 h target and December has 36 h', () => {
+  const now = U('01.12.2026 10:00'), monday = '2026-11-30';
+  for (const worked of [8, 9, 11]) {
+    const w = C.week(data({ days: { [monday]: day('30.11.2026', '08:00', '19:00', worked * 60) } }), now);
+    assert.deepStrictEqual(w.periods.map(p => p.target / H), [9, 36]);
+    assert.equal(w.rows[0].actual / H, worked);
+    assert.equal(w.rows[0].earned / H, Math.min(worked, 9));
+    assert.equal(w.rows[4].plan / H, 9);
+    assert.equal(w.shortfall / H, Math.max(0, 9 - worked));
+    assert.equal(w.total / H, 36 + Math.min(worked, 9));
+    assert.equal(Boolean(w.hit), worked >= 9);
+  }
+});
+
+ok('September 27 h and October 18 h allow an 11 h / 7 h finish within October', () => {
+  const dates = ['2026-09-28', '2026-09-29', '2026-09-30'];
+  const days = Object.fromEntries(dates.map((k, i) => [k, day((28 + i) + '.09.2026', '09:00', '18:00', 540)]));
+  const now = U('01.10.2026 08:00'), d = data({ days });
+  const store = { plan: { '2026-10-01': { m: 660 } } };
+  const w = C.week(d, now, {}, store);
+  assert.deepStrictEqual(w.periods.map(p => [p.target / H, p.done / H]), [[27, 27], [18, 0]]);
+  assert.deepStrictEqual(w.rows.slice(3, 5).map(r => r.plan / H), [11, 7]);
+  assert.equal(clk(w.hit.t), '16:00');
+  const sameMonth = C.reverse(d, now, {}, {}, '2026-10-01', 1200, '2026-10-02');
+  assert.equal(sameMonth.rows[4].plan / H, 7);
+  assert.equal(C.reverse(d, U('28.09.2026 08:00'), {}, {}, '2026-09-30', 1020, '2026-10-02'), null);
+});
+
+ok('OOO raises the target in the same month and leave still earns credit', () => {
+  const now = U('01.12.2026 08:00'), mon = '2026-11-30', wed = '2026-12-02';
+  const w = C.week(data(), now, {}, { types: { [mon]: 'izin' }, ooo: { [mon]: { m: 60 }, [wed]: { m: 30 } } });
+  assert.deepStrictEqual(w.periods.map(p => p.target / H), [10, 36.5]);
+  assert.deepStrictEqual(w.periods.map(p => p.done / H), [9, 0]);
+  assert.equal(w.rows[4].plan / H, 9.5);
+  assert.equal(w.shortfall / H, 1);
+});
+
+ok('a split-month plan and a recorded shift only credit time before midnight', () => {
+  const lastDay = '2026-09-30', now = U('30.09.2026 13:00');
+  const d = data({ days: {
+    '2026-09-28': day('28.09.2026', '09:00', '16:00', 420),
+    '2026-09-29': day('29.09.2026', '09:00', '15:00', 360)
+  }, events: { [lastDay]: [ev('30.09.2026 12:00', 'G')] } });
+  const expectedCutoff = U('01.10.2026 00:00');
+  const automatic = C.week(d, now);
+  assert.equal(automatic.rows[2].end, expectedCutoff);
+  assert.equal(automatic.shortfall, 2 * H);
+  assert.equal(automatic.hit, null);
+  const requested = C.week(d, now, {}, { plan: { [lastDay]: { e: 1560 } } });
+  assert.equal(requested.rows[2].end, U('01.10.2026 02:00'));
+  assert.equal(requested.shortfall, 2 * H);
+  assert.equal(requested.hit, null);
+  d.days[lastDay] = { first: U('30.09.2026 12:00'), last: U('01.10.2026 02:00'), min: 840 };
+  const recorded = C.week(d, U('01.10.2026 08:30'));
+  assert.equal(recorded.rows[2].actual, 14 * H);
+  assert.equal(recorded.rows[2].earned, 12 * H);
+  assert.equal(recorded.periods[0].shortfall, 2 * H);
+});
+
 // ---- the handoff worked example: Tue 3 Nov 2026 13:35 Istanbul ----
 const NOW = U('03.11.2026 13:35:00');
 const ex = () => data({ days: { '2026-11-02': day('02.11.2026', '08:05:29', '17:46:10', 581) }, events: { '2026-11-03': [ev('03.11.2026 08:23:07', 'G')] } });

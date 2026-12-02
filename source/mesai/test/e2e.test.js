@@ -153,7 +153,45 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
     const db = JSON.parse(JSON.stringify(DB)); db['1001']['2026-11'].push(wk('2026-11-30', [['08:00:00', 'G'], ['18:30:00', 'Ç']]));
     const p = await page(DEC1); await p.evaluate(d => portal.setDB(d), db); await p.evaluate(() => portal.open()); await click(p);
     await until(p, async () => { const s = await st(p); return s.code === 'ready' && s.period === '2026-12' && !s.job && /10:30/.test(await sh(p, '.tl') || ''); }, 15000, 'nov autoload');
+    const monthParts = await p.evaluate(() => __mesai.state().st.v.periods.map(({target,done}) => [target / 3600000, done / 3600000]));
+    assert.deepStrictEqual(monthParts, [[9, 9], [36, 1]]);
+    assert.match(await sh(p, '[data-month-split]'), /Kas 9.*Ara 36/);
+    assert.equal(clk((await view(p)).fri), '18:00');
     await p.ctx.close();
+  });
+
+  await test('Split month: Saydam shows the old shortfall and Ters hesap only offers same-month days', async () => {
+    const db = JSON.parse(JSON.stringify(DB));
+    db['1001']['2026-11'].push(wk('2026-11-30', [['08:00:00', 'G'], ['16:00:00', 'Ç']]));
+    const p = await page(DEC1, { seed: seedFor({}, { theme: 'saydam' }) });
+    try {
+      await p.evaluate(d => { portal.setDB(d); portal.open(); }, db); await click(p);
+      await until(p, async () => {
+        const s = await st(p);
+        return s.code === 'ready' && s.period === '2026-12' && !s.job && /Kas 9 sa · 1 sa/.test(await sh(p, '[data-month-split]') || '');
+      }, 15000, 'separate November progress');
+      assert.match(await sh(p, '.sy-foot'), /1 sa.*eksik/);
+      await p.locator(H + '.sy-bar [data-a="rev"]').click();
+      const days = await p.locator(H + '[data-e="rf"] option').evaluateAll(options => options.map(option => option.value));
+      assert.deepStrictEqual(days, ['1', '2', '3']);
+      assert.equal(clk((await view(p)).fri), '18:00');
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Split month: Şimdi çıksam offers no December make-up day for November', async () => {
+    const db = JSON.parse(JSON.stringify(DB));
+    db['1001']['2026-11'].push(wk('2026-11-30', [['09:00:00', 'G']], { today: true }));
+    const p = await page(Date.UTC(2026, 10, 30, 16), { seed: seedFor({}, { theme: 'saydam' }) });
+    try {
+      await p.evaluate(d => { portal.setDB(d); portal.open({ period: '2026-11', person: '1001' }); }, db);
+      await click(p); await ready(p);
+      await p.locator(H + '.sy-ask').click();
+      const field = p.locator(H + '.sy-askpop [data-e=ask]');
+      await field.fill('Şimdi çıksam?'); await field.press('Enter');
+      const ans = await p.locator(H + '.sy-askpop .ans').innerText();
+      assert.match(ans, /2 sa.*eksik/);
+      assert.doesNotMatch(ans, /Cuma/);
+    } finally { await p.ctx.close(); }
   });
 
   await test('no card open: waits, attaches without a second click', async () => {

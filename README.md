@@ -4,6 +4,11 @@ ARGE Portal çalışma saatlerini hesapla ve haftanı planla. / Calculate work h
 
 **Version:** [version.json](version.json) · Tarayıcı yer işareti aracı. Önizleme örnek veri kullanır; gerçek portal hesabı gerektirmez.
 
+## 3.6.8
+
+- İki aya yayılan bir haftada hedef, her aya düşen iş günü sayısına göre bölünür. Mesela 30 Kasım haftasında Kasım için 9, Aralık için 36 saat gerekir.
+- Telafi, bu haftanın aynı aya düşen iş günleri arasında yapılır. Mesai iki ayın hedefini ve kalan süresini ayrı gösterir. OOO süresi, kaydın ait olduğu ayın hedefine eklenir.
+
 ## 3.6.7
 
 - Kaydetme beklerken sekme kapanırsa değişiklikler Mesai yeniden açıldığında geri gelir. İki sekmede aynı anda yapılan ilk ayarlar da korunur.

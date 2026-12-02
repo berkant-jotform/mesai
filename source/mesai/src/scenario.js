@@ -548,7 +548,7 @@ var MesaiScen = (function () {
       var ds = [], hasDays = frames.some(function (f) { return f.days.length; });
       frames.forEach(function (f) { f.days.forEach(function (d) { if (d !== 'EACH') ds.push(res(d)); }); });
       var scope = rows.filter(function (r) { return hasDays ? ds.indexOf(r.dow) >= 0 : (r.past || r.today); });
-      out.m = scope.reduce(function (s, r) { return s + r.count; }, 0); out.days = scope.map(function (r) { return { d: r.dow, m: r.count, live: r.today && r.inside, type: r.credit ? r.type : null }; });
+      out.m = hasDays ? scope.reduce(function (s, r) { return s + r.count; }, 0) : v0.done; out.days = scope.map(function (r) { return { d: r.dow, m: hasDays ? r.count : r.earned, live: r.today && r.inside, type: r.credit ? r.type : null }; });
       out.W = v0.W; out.scope = hasDays ? 'days' : 'week'; out.liveToday = rows[tdow] && rows[tdow].inside;
       return out;
     }
@@ -574,9 +574,18 @@ var MesaiScen = (function () {
       return out;
     }
     if (kind === 'remaining' || kind === 'target') {
-      var pv5 = week(s2), credits = 0;
-      pv5.rows.forEach(function (r) { if (!r.past && !r.today && r.credit) credits += r.credit; });
-      Object.assign(out, { pv: pv5, W: pv5.W, done: pv5.done, m: Math.max(0, pv5.W - pv5.done - credits), credits: credits, ooo: pv5.W - cfg.W * MIN, store: frames.length ? applyStore : null });
+      var pv5 = week(s2), credits = 0, creditsByMonth = {};
+      pv5.rows.forEach(function (r) {
+        if (r.future && r.credit) {
+          var month = C.mkey(r.date);
+          creditsByMonth[month] = (creditsByMonth[month] || 0) + r.credit;
+          credits += r.credit;
+        }
+      });
+      if (pv5.periods) credits = pv5.periods.reduce(function (sum, p) {
+        return sum + Math.min(p.target - p.done, creditsByMonth[p.month] || 0);
+      }, 0);
+      Object.assign(out, { pv: pv5, W: pv5.W, done: pv5.done, m: Math.max(0, pv5.remaining - credits), credits: credits, ooo: pv5.W - cfg.W * MIN, store: frames.length ? applyStore : null });
       return out;
     }
     return out;

@@ -210,18 +210,35 @@ var MesaiCore = (function () {
       var p = PL[r.key];
       return r.office && !r.past && (!p || (p.e == null && p.m == null));
     };
-    var absorber = null;
-    if (thisWeek) {
-      if (opts.absorb) absorber = rows.find(function (r) { return r.key === opts.absorb && !r.past; }) || null;
-      if (!absorber) {
-        var source = rows.find(function (r) {
+    // A month boundary splits the weekly target in proportion to scheduled workdays.
+    var workdays = rows.filter(function (r) { return r.workday; });
+    var months = Array.from(new Set(workdays.map(function (r) { return r.key.slice(0, 7); })));
+    var split = months.length > 1, groups = (split ? months : ['']).map(function (month, index) {
+      var days = split ? rows.filter(function (r) { return r.key.slice(0, 7) === month; }) : rows;
+      var rated = days.filter(function (r) { return r.workday; }).length;
+      var quota = !split ? cfg.W : index === 0 ? Math.round(cfg.W * rated / workdays.length) : 0;
+      return { month: month, days: days, quota: quota * MIN, absorber: null };
+    });
+    if (split) groups[1].quota = cfg.W * MIN - groups[0].quota;
+    var absorber = null, W = 0;
+    groups.forEach(function (g) {
+      if (split) {
+        var cutoff = Date.UTC(+g.month.slice(0, 4), +g.month.slice(5), 1);
+        g.days.forEach(function (r) { r.cutoff = cutoff; });
+      }
+      g.target = g.quota + g.days.reduce(function (s, r) { return s + (r.ooo ? r.ooo.m * MIN : 0); }, 0);
+      W += g.target;
+      if (thisWeek) {
+        var source = g.days.find(function (r) {
           var p = PL[r.key];
           return r.office && !r.past && p && (p.e != null || p.m != null) && p.balance;
         });
-        if (source) absorber = rows.find(function (r) { return r.key === PL[source.key].balance && canBalance(r); }) || null;
-        if (!absorber) absorber = rows.slice().reverse().find(canBalance) || null;
+        g.absorber = g.days.find(function (r) { return r.key === opts.absorb && !r.past && r.office; }) ||
+          (source && g.days.find(function (r) { return r.key === PL[source.key].balance && canBalance(r); })) ||
+          g.days.slice().reverse().find(canBalance) || null;
+        if (g.absorber && (!absorber || g.absorber.key === opts.absorb || absorber.key !== opts.absorb)) absorber = g.absorber;
       }
-    }
+    });
     var startOf = function (r) {
       if (r.first != null) return r.first;
       var p = PL[r.key], o = OV[r.key], typed = r.today && o && o.s != null, sm = typed ? +o.s : p && p.s != null ? +p.s : cfg.start;
@@ -247,56 +264,75 @@ var MesaiCore = (function () {
       }
       if (r.past && r.last != null && r.last <= ce - MIN && !covers(r.last, ce) && r.actual > 0) r.flags.push(unknown ? 'coreUnknown' : 'coreEarly');
     };
-    var fixed = 0;
+    var inMonth = function (r, start, duration) {
+      return r.cutoff && start != null ? Math.min(duration, Math.max(0, r.cutoff - start)) : duration;
+    };
+    var creditFor = function (r, start, duration) {
+      var hours = inMonth(r, start, duration);
+      return r.credit ? Math.max(hours, r.credit) : hours + r.half;
+    };
+    var automatic = groups.map(function (g) { return g.absorber; });
     rows.forEach(function (r) {
-      if (r.past || !thisWeek) { r.plan = r.actual; r.val = r.count; fixed += r.val; if (r.past) { r.start = r.first; coreCheck(r); r.start = null; } return; }
+      if (r.past || !thisWeek) { r.plan = r.actual; r.val = creditFor(r, r.first, r.actual); if (r.past) { r.start = r.first; coreCheck(r); r.start = null; } return; }
       r.start = startOf(r);
       var p = PL[r.key], dflt = r.office ? Dm - r.half : 0;
       if (r.credit) { r.plan = r.actual; }
-      else if (r === absorber) { r.plan = null; return; }
+      else if (automatic.indexOf(r) >= 0) { r.plan = null; return; }
       else if (p && p.e != null) { r.plan = Math.max(r.actual, r.date + p.e * MIN - r.start); r.planned = true; }
       else if (p && p.m != null) { r.plan = Math.max(r.actual, p.m * MIN); r.planned = true; }
       else if (r.today) { r.plan = Math.max(r.actual, dflt); if (!r.inside && r.last != null && r.actual >= dflt) r.plan = r.actual; }
       else r.plan = dflt;
       coreCheck(r);
-      r.val = r.credit ? Math.max(r.plan, r.credit) : r.plan + r.half;
-      fixed += r.val;
+      r.val = creditFor(r, r.start, r.plan);
     });
-    var W = cfg.W * MIN + rows.reduce(function (s, r) { return s + (r.ooo ? r.ooo.m * MIN : 0); }, 0);
-    if (absorber) {
-      var need = W - fixed;
-      absorber.auto = true; absorber.need = need;
-      absorber.plan = Math.max(absorber.actual, need - absorber.half, 0);
-      coreCheck(absorber);
-      absorber.val = absorber.plan + absorber.half;
-    }
-    var done = 0, total = 0;
+    var done = 0, total = 0, hit = null, shortfall = 0;
+    groups.forEach(function (g) {
+      var a = g.absorber;
+      if (a) {
+        a.need = g.target - g.days.reduce(function (s, r) { return s + (r === a ? 0 : r.val); }, 0);
+        a.auto = true;
+        a.plan = Math.max(a.actual, a.need - a.half, 0);
+        coreCheck(a);
+        // An automatic plan can stop at midnight but cannot make up this month's quota after it.
+        a.plan = Math.max(a.actual, inMonth(a, a.start, a.plan));
+        a.val = creditFor(a, a.start, a.plan);
+      }
+      var earned = 0, projected = 0, finish = null;
+      g.days.forEach(function (r) {
+        var rest = g.target - projected, actual = creditFor(r, r.first, r.actual);
+        if (thisWeek && !finish && r.val > 0 && r.val >= rest - 1) {
+          var at = r.credit ? null : (r.first != null ? r.first : r.start != null ? r.start : r.date + cfg.start * MIN) + Math.max(0, rest - r.half);
+          finish = { day: r, t: at, done: r.past || (r.today && actual >= rest) };
+        }
+        r.earned = r.past || r.today || !thisWeek ? (split ? Math.min(actual, Math.max(0, g.target - earned)) : actual) : 0;
+        earned += r.earned;
+        projected += r.val;
+      });
+      var left = Math.max(0, g.target - earned);
+      g.days.forEach(function (r) {
+        var add = Math.max(0, r.val - r.earned);
+        r.projected = split ? Math.min(add, left) : add;
+        left -= r.projected;
+      });
+      g.done = earned;
+      g.shortfall = Math.max(0, g.target - projected);
+      shortfall += g.shortfall;
+      done += earned;
+      total += split ? Math.min(projected, g.target) : projected;
+      if (finish) hit = finish;
+    });
+    if (shortfall > 1) hit = null;
     rows.forEach(function (r) {
-      if (r.past || r.today || !thisWeek) done += r.count;
-      total += r.val;
       if (thisWeek && !r.past && r.start != null && r.plan != null) {
         r.end = r.start + r.plan;
         if (r.today && !r.inside && r.last != null && !r.planned && r.plan <= r.actual) r.end = r.last;
         if (r.end - r.date > DAY) r.late = true;
       }
     });
-    // The pure arithmetic moment the week reaches its target (separate from any permitted departure).
-    var hit = null, cum = 0;
-    for (var q = 0; q < 7 && thisWeek; q++) {
-      var h = rows[q];
-      if (h.val > 0 && cum + h.val >= W - 1) {
-        var rest = W - cum;
-        var at = h.credit ? null : (h.first != null ? h.first : (h.start != null ? h.start : h.date + cfg.start * MIN)) + Math.max(0, rest - h.half);
-        hit = { day: h, t: at, done: h.past || (h.today && h.count >= rest) };
-        break;
-      }
-      cum += h.val;
-    }
-    var shortfall = thisWeek ? Math.max(0, W - total) : 0;
     var bank = 0;
-    rows.forEach(function (r) { if (r.past && r.office && r.actual > 0) bank += r.actual - (Dm - r.half); });
+    rows.forEach(function (r) { if (!split && r.past && r.office && r.actual > 0) bank += r.actual - (Dm - r.half); });
     var balance = 0;
-    rows.forEach(function (r) { if (r.past) balance += r.count - (r.workday ? Dm : 0); });
+    rows.forEach(function (r) { if (r.past && (!split || mkey(r.date) === mkey(today))) balance += r.earned - (r.workday ? Dm : 0); });
     rows.forEach(function (r) { r.flags.forEach(function (f) { issues.push({ key: r.key, flag: f, month: mkey(r.date) }); }); });
     var td = rows.filter(function (r) { return r.today; })[0] || null;
     var milestone = td && td.first != null && td.office ? td.first + Dm - td.half : null;
@@ -308,7 +344,8 @@ var MesaiCore = (function () {
       else if (milestone != null) goal = { t: milestone, week: false };
     }
     return { rows: rows, cfg: cfg, W: W, done: done, total: total, remaining: Math.max(0, W - done), hit: hit,
-      shortfall: shortfall, bank: bank, balance: balance, issues: issues, today: td, milestone: milestone, goal: goal,
+      shortfall: thisWeek ? shortfall : 0, bank: bank, balance: balance, issues: issues, today: td, milestone: milestone, goal: goal,
+      periods: split ? groups.map(function (g) { return { month: g.month, target: g.target, done: g.done, shortfall: g.shortfall, absorber: g.absorber }; }) : null,
       absorber: absorber, ws: ws, thisWeek: thisWeek, now: now, ooo: W - cfg.W * MIN };
   }
 
@@ -324,10 +361,10 @@ var MesaiCore = (function () {
     var base = week(data, now, cfg, store, 0);
     var eligible = function (key) { return base.rows.find(function (r) { return r.key === key && !r.past && r.office; }); };
     var requested = eligible(day), balancing = eligible(absorbKey);
-    if (!requested || !balancing) return null;
+    if (!requested || !balancing || base.periods && mkey(requested.date) !== mkey(balancing.date)) return null;
     var draft = clone(store), edits = draft.plan = draft.plan || {};
     endMin = exitMinute(requested, edits[day], endMin);
-    base.rows.forEach(function (r) { if (edits[r.key]) delete edits[r.key].balance; });
+    base.rows.forEach(function (r) { if (edits[r.key] && (!base.periods || mkey(r.date) === mkey(requested.date))) delete edits[r.key].balance; });
     edits[day] = Object.assign({}, edits[day], { e: endMin, softCore: true, balance: absorbKey });
     edits[absorbKey] = Object.assign({}, edits[absorbKey], { softCore: true });
     delete edits[absorbKey].e;

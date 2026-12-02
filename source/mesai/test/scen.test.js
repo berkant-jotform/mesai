@@ -12,6 +12,35 @@ const P = t => Sc.parse(t);
 const S = (t, store, ok) => { const sc = Sc.parse(t); if (ok) sc.oooOK = true; return Sc.solve(C, data(), NOW, {}, store || {}, sc); };
 const fr = (t) => JSON.stringify(P(t).frames.map(f => { const o = { d: f.days }; ['s', 'e', 'len', 'type', 'delta'].forEach(k => { if (f[k] != null) o[k] = f[k]; }); if (f.ooo) o.ooo = f.ooo.m; return o; }));
 
+ok('Sor uses the December target even after a long November Monday', () => {
+  const d = { months: { '2026-11': 1, '2026-12': 1 }, days: {
+    '2026-11-30': day('30.11.2026', '08:00', '19:00', 660)
+  }, events: {} };
+  const solve = q => Sc.solve(C, d, U('01.12.2026 08:00'), {}, {}, P(q));
+  assert.equal(clk(solve('cuma kaçta çıkarım').end), '18:00');
+  assert.equal(solve('bu hafta kaç saat yaptım').m, 9 * H);
+  assert.equal(solve('pazartesi kaç saat çalıştım').m, 11 * H);
+  d.days['2026-11-30'].min = 480;
+  const forecast = solve('cuma kaçta çıkarım');
+  assert.equal(clk(forecast.end), '18:00');
+  assert.equal(forecast.pv.shortfall, H);
+});
+
+ok('Sor applies future leave only to the hours left in its own month', () => {
+  const d = { months: { '2026-11': 1, '2026-12': 1 }, days: {
+    '2026-11-30': day('30.11.2026', '09:00', '17:00', 480),
+    '2026-12-01': day('01.12.2026', '09:00', '20:00', 660),
+    '2026-12-02': day('02.12.2026', '09:00', '20:00', 660),
+    '2026-12-03': day('03.12.2026', '09:00', '20:00', 660)
+  }, events: {} };
+  const q = P('cuma izin ve bugün 11 saat çalışırsam ne kadar kaldı');
+  const r = Sc.solve(C, d, U('03.12.2026 20:00'), {}, {}, q);
+  assert.equal(r.kind, 'remaining');
+  assert.equal(r.credits, 3 * H);
+  assert.equal(r.m, H);
+  assert.equal(r.pv.shortfall, H);
+});
+
 // ---------- parsing ----------
 ok('the real sentence', () => {
   const p = P('her gün 10 saat yapsam cuma 8 de geldiğimde kaçta çıkarım');

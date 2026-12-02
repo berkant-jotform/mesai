@@ -29,7 +29,7 @@ fs.mkdirSync(path.join(__dirname,'dist'),{recursive:true});fs.mkdirSync(path.joi
   const prefix='var MesaiBuild='+JSON.stringify(config)+';var MesaiArt='+JSON.stringify(art)+';var MesaiFonts='+JSON.stringify(fonts)+';var MesaiSounds='+JSON.stringify(sounds)+';var MesaiHeritageCSS='+JSON.stringify(css)+';';
   const bundle="(function(){'use strict';\n"+prefix+modules+'\n})();\n';
   // Single quotes save URL bytes since bookmark encoding escapes double quotes.
-  const out=await minify(bundle,{compress:{passes:2},mangle:true,format:{ascii_only:false,quote_style:1}});
+  const out=await minify(bundle,{compress:{passes:2,ecma:2020,unsafe_arrows:true},mangle:true,format:{ascii_only:false,quote_style:1}});
   const href='javascript:'+encodeURIComponent(out.code);
   // Project safety budget, not a promise about every browser's bookmark/sync path.
   if(href.length>1550000)throw new Error(id+' bookmark is '+href.length+' characters, over the 1550000-character project budget');
