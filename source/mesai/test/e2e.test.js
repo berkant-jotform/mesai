@@ -160,6 +160,250 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
     await p.ctx.close();
   });
 
+  await test('Split month refresh: rereads stale November and keeps the December controls', async () => {
+    const now = Date.UTC(2026, 11, 2, 12);
+    const db = { '1001': {
+      '2026-11': [wk('2026-11-30', [['08:15', 'G'], ['17:22', 'Ç']])],
+      '2026-12': [wk('2026-12-01', [['09:00', 'G'], ['17:00', 'Ç']]), wk('2026-12-02', [['09:00', 'G']], { today: true })]
+    } };
+    const cached = { months: { '2026-11': Date.UTC(2026, 10, 30, 15) },
+      events: { '2026-11-30': [{ t: Date.UTC(2026, 10, 30, 8, 15), k: 'G' }] } };
+    const p = await page(now, { seed: seedFor(cached, { theme: 'saydam' }) });
+    try {
+      await p.evaluate(d => {
+        portal.setDB(d);
+        const card = portal.open({ period: '2026-12', person: '1001' });
+        window.periodChanges = [];
+        card.querySelector('#Donem_Id').addEventListener('change', event => window.periodChanges.push(event.target.value));
+      }, db);
+      await click(p);
+      await until(p, async () => {
+        const s = await st(p);
+        return s.code === 'ready' && s.period === '2026-12' && !s.job && /9:07/.test(await sh(p, '.sy-day[data-v="0"]') || '');
+      }, 16000, 'refresh November and return to December');
+      assert.deepEqual(await p.evaluate(() => window.periodChanges), ['2026-11', '2026-12']);
+      assert.match(await sh(p, '[data-month-split]'), /Kas 9 sa · ✓/);
+      assert.match(await sh(p, '[data-month-bank]'), /−1:00 günlük hedefin altında · Aralık/);
+      assert.match(await sh(p, '.sy-friday'), /Cuma planı: 19:00/);
+      const exit = p.locator(H + '.sy-bar [data-e="e"]');
+      const original = await exit.inputValue();
+      await p.locator(H + '.sy-bar [data-a="nud"][data-v="15"]').click();
+      assert.equal(await exit.inputValue(), '18:15');
+      await p.locator(H + '.sy-bar [data-a="nud"][data-v="-15"]').click();
+      assert.equal(await exit.inputValue(), original);
+      await p.locator(H + '.sy-bar [data-a="ooo"][data-v="30"]').click();
+      assert.match(await sh(p, '.sy-bar'), /OOO0:30/);
+      await p.locator(H + '.sy-bar [data-a="ooo"][data-v="-30"]').click();
+      assert.match(await sh(p, '.sy-bar'), /OOO0:00/);
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Split month refresh: an unavailable month is pending and can be loaded later', async () => {
+    const db = {
+      '1001': {
+        '2026-11': [wk('2026-11-30', [['09:00', 'G'], ['18:00', 'Ç']])],
+        '2026-12': [wk('2026-12-01', [['09:00', 'G']], { today: true })]
+      }
+    };
+    const p = await page(DEC1, { seed: seedFor({}, { theme: 'saydam' }) });
+    try {
+      await p.evaluate(d => { portal.setDB(d); portal.open({ months: ['2026-12'], period: '2026-12', person: '1001' }); }, db);
+      await click(p); await ready(p);
+      assert.match(await sh(p, '[data-month-split]'), /Kas 9 sa · ARGE kaydı bekleniyor/);
+      assert.match(await sh(p, '.sy-foot'), /ARGE kaydı bekleniyor/);
+      await p.locator(H + '.sy-top [data-a="min"]').click();
+      assert.match(await sh(p, '.plan-pocket'), /ARGE kaydı bekleniyor/);
+      await p.locator(H + '.T-pocket [data-a="cmpx"]').click();
+      await p.locator(H + '.sy-day[data-v="0"]').click();
+      await p.locator(H + '.sy-bar [data-a="nud"][data-v="15"]').click();
+      assert.match(await sh(p, '.field-error'), /önce çıkışı yaz/);
+      assert.equal(await p.evaluate(() => __mesai.state().S.ppl['1001'].ovr['2026-11-30']), undefined);
+      await p.evaluate(() => {
+        window.__mesai.state().st.job.at = Date.now() - 26000;
+      });
+      const retry = p.locator(H + '[data-a="loadm"][data-m="2026-11"]');
+      await until(p, () => retry.isEnabled(), 7000, 'manual reload becomes available');
+      await retry.click();
+      assert.equal(await p.evaluate(() => document.activeElement.id), 'Donem_Id');
+      await p.evaluate(() => document.querySelector('#Donem_Id').add(new Option('KASIM 2026', '2026-11')));
+      await retry.click();
+      await until(p, async () => {
+        const s = await st(p);
+        return s.code === 'ready' && s.period === '2026-12' && !s.job && /Kas 9 sa · ✓/.test(await sh(p, '[data-month-split]') || '');
+      }, 16000, 'manual fallback reads November and restores December');
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Attendance: a partial page preserves a saved day and a confirmed absence needs approval', async () => {
+    const p = await page(NOV3, { seed: seedFor({ plan: { '2026-11-06': { e: 1020 } } }, { theme:'saydam' }) });
+    const day = '2026-11-02';
+    const duration = () => p.evaluate(key => __mesai.state().S.ppl['1001']?.days[key]?.min, day);
+    try {
+      await p.evaluate(() => { window.testCardOptions = { period:'2026-11', person:'1001' }; portal.open(testCardOptions); });
+      await click(p); await ready(p);
+      const old = await duration();
+      assert.equal(old,581);
+      const load = async (rows, paged) => p.evaluate(([rows, paged]) => {
+        testCardOptions.paged = paged;
+        portal.setDB({'1001':{'2026-11':rows}});
+        document.querySelector('#Personel_Id').dispatchEvent(new Event('change'));
+      }, [rows,paged]);
+      const today = wk('2026-11-03',[['08:00','G']],{today:true});
+      await load([today],true);
+      await until(p, () => p.evaluate(() => __mesai.state().st.paged),8000,'part of month loaded');
+      assert.equal(await duration(),old);
+      assert.equal(await p.locator(H+'[data-attendance-review]').count(),0);
+      await load([wk(day,[['08:00','G'],['17:00','Ç']]),today],false);
+      await until(p,async()=>await duration()===540,8000,'verified correction');
+      await load([{date:day,absent:true},today],false);
+      const absence = p.locator('#grid_kesin_giris_cikis tbody tr').filter({ hasText: 'Kayıt yok' });
+      await absence.evaluate(row => row.deleteCell(1));
+      await p.locator(H+'[data-attendance-review]').waitFor();
+      assert.match(await sh(p,'[data-attendance-review]'),/9:00/);
+      assert.equal(await duration(),540);
+      await p.locator(H+'[data-a="acceptAbsent"]').click();
+      assert.equal(await duration(),undefined);
+      assert.equal(await p.locator(H+'[data-attendance-review]').count(),0);
+      await until(p,()=>p.evaluate(key=>Boolean(JSON.parse(localStorage.getItem('mesai.v3')).ppl['1001'].attendanceChoices?.[key]),day));
+      await p.reload(); await p.evaluate(() => { portal.open({period:'2026-11',person:'1001'}); });
+      await click(p); await ready(p);
+      assert.equal(await duration(),undefined);
+      assert.equal(await p.evaluate(()=>__mesai.state().S.ppl['1001'].plan['2026-11-06'].e),1020);
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Attendance: a cached read after midnight can still be incomplete', async () => {
+    const day='2026-11-30', current='2026-12-01';
+    const db = {'1001':{
+      '2026-11':[wk(day,[['08:00','G']],{official:false})],
+      '2026-12':[wk(current,[['08:00','G'],['18:00','Ç']])]
+    }};
+    const now=Date.UTC(2026,11,2,12);
+    const p=await page(now,{seed:seedFor({months:{'2026-11':Date.UTC(2026,11,1,0,30)},
+      events:{[day]:[{t:Date.UTC(2026,10,30,8),k:'G'}]},plan:{'2026-12-03':{s:570,e:1110}}},{theme:'saydam'})});
+    try {
+      await p.evaluate(d=>{
+        portal.setDB(d);
+        const card=portal.open({period:'2026-12',person:'1001'});
+        window.monthChanges=[];
+        card.querySelector('#Donem_Id').addEventListener('change',e=>monthChanges.push(e.target.value));
+      },db);
+      await click(p);
+      await until(p,()=>p.evaluate(()=>monthChanges.length===2 && !__mesai.state().st.job),16000,'one round trip');
+      const status = await sh(p,'[data-month-split]');
+      assert.match(status,/Kas 9 sa · ARGE kaydı bekleniyor/, status);
+      assert.match(await sh(p,'.sy-friday'),/Cuma planı: 17:00/);
+      assert.match(await sh(p,'[data-month-bank]'),/\+1:00/);
+      await p.locator(H+'.sy-ask').click();
+      const ask=p.locator(H+'[data-e="ask"]');
+      await ask.fill('bu hafta kaç saat kaldı');await ask.press('Enter');
+      const answer = await sh(p,'.sy-askpop .ans');
+      assert.match(answer,/ARGE kaydı bekleniyor/, answer);
+      await ask.fill('cuma kaçta çıkarım'); await ask.press('Enter');
+      assert.match(await sh(p,'.sy-askpop .ans'), /17:00/);
+      await p.evaluate(data=>portal.setDB(data),{...db,'1001':{...db['1001'],'2026-11':[wk(day,[['08:00','G'],['17:07','Ç']])]}});
+      await p.locator(H+'[data-a="loadm"][data-m="2026-11"]').click();
+      await until(p,async()=>/Kas 9 sa · ✓/.test(await sh(p,'[data-month-split]')||'')&&!(await st(p)).job,16000,'late exit verified');
+      assert.equal(await p.evaluate(()=>__mesai.state().S.ppl['1001'].plan['2026-12-03'].e),1110);
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Attendance: a newly seen paged record is pending until verified', async () => {
+    const p=await page(NOV3,{seed:seedFor({}, {theme:'saydam'})});
+    try {
+      await p.evaluate(()=>{window.testCardOptions={period:'2026-11',person:'1001',paged:true};portal.open(testCardOptions);});
+      await click(p); await ready(p);
+      assert.match(await sh(p,'.sy-foot'),/ARGE kaydı bekleniyor/);
+      assert.equal(await p.evaluate(()=>__mesai.state().S.ppl['1001'].records['2026-11-02'].q),0);
+      await p.evaluate(()=>{
+        testCardOptions.paged=false;
+        document.querySelector('#Personel_Id').dispatchEvent(new Event('change'));
+      });
+      await until(p,()=>p.evaluate(()=>__mesai.state().S.ppl['1001'].records['2026-11-02'].q===2 &&
+        !__mesai.state().st.v.pendingPeriod),9000,'unpaged data verifies the record');
+      assert.doesNotMatch(await sh(p,'.sy-foot'),/ARGE kaydı bekleniyor/);
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Attendance: a card switch cancels the pending refresh and leaves the other person alone', async () => {
+    const day = '2026-11-30';
+    const db = {
+      '1001':{'2026-11':[wk(day,[['08:00','G'],['17:07','Ç']])],'2026-12':[wk('2026-12-01',[['09:00','G']],{today:true})]},
+      '1002':{'2026-11':[wk(day,[['08:00','G'],['16:00','Ç']])]}
+    };
+    const p = await page(DEC1,{delay:1200,seed:seedFor({}, {theme:'saydam'})});
+    try {
+      await p.evaluate(d=>{
+        portal.setDB(d);portal.open({period:'2026-12',person:'1001'});
+      },db);
+      await click(p);
+      await until(p,()=>p.evaluate(()=>document.querySelector('#Donem_Id').value==='2026-11'&&!!__mesai.state().st.job),16000,'refresh in progress');
+      await p.evaluate(()=>{
+        const card=portal.open({period:'2026-11',person:'1002',persons:[['1002','Other test user']]});
+        window.otherChanges=[];
+        card.querySelector('#Donem_Id').addEventListener('change',e=>otherChanges.push(e.target.value));
+      });
+      await until(p,async()=>(await st(p)).person==='1002'&&!(await st(p)).job,16000,'other card stays selected');
+      assert.deepEqual(await p.evaluate(()=>otherChanges),[]);
+      assert.equal(await p.evaluate(key=>__mesai.state().S.ppl['1002'].days[key].min,day),480);
+      assert.equal(await p.evaluate(key=>__mesai.state().S.ppl['1001'].days[key],day),undefined);
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Attendance: a manual period change takes priority over automatic refresh', async () => {
+    const p = await page(DEC1,{delay:1100,seed:seedFor({})});
+    try {
+      await p.evaluate(()=>{
+        const card = portal.open({period:'2026-12',person:'1001'});
+        card.querySelector('#Donem_Id').addEventListener('change', e => {
+          if(e.target.value==='2026-11'){
+            const block=document.createElement('div');
+            block.id='test-read-hold'; block.className='blockUI';
+            card.querySelector('#form_pdks').append(block);
+          }
+        });
+      });
+      await click(p);
+      const period = p.locator('#Donem_Id');
+      await until(p,async()=>await period.inputValue()==='2026-11'&&(await st(p)).job?.phase==='load',16000,'November temporary selection');
+      await period.selectOption('2026-10');
+      await p.evaluate(()=>document.querySelector('#test-read-hold').remove());
+      await until(p,async()=>(await st(p)).period==='2026-10'&&!(await st(p)).job,16000,'manual October selection stays');
+      assert.equal(await period.inputValue(),'2026-10');
+    } finally { await p.ctx.close(); }
+  });
+
+  await test('Attendance: repainting stale rows during a person switch never assigns them to the new person', async () => {
+    const before = '2026-12-07', after = '2026-12-08';
+    const db = {
+      '1001': { '2026-12': [wk(before,[['08:00','G'],['18:00','Ç']])] },
+      '1002': { '2026-12': [wk(after,[['09:00','G'],['18:00','Ç']])] }
+    };
+    for (const identified of [true,false]) {
+      const p=await page(Date.UTC(2026,11,9,12),{seed:seedFor({})});
+      try {
+        await p.evaluate(({db,identified})=>{
+          portal.setDB(db);
+          window.qaCard=portal.open({period:'2026-12',person:'1001',persons:[['1001','QA A'],['1002','QA B']]});
+          if(!identified) for(const head of qaCard.querySelectorAll('thead tr')) head.cells[1].textContent='';
+        }, {db,identified});
+        await click(p);await ready(p);
+        await p.evaluate(()=>{
+          qaCard.querySelector('#Personel_Id').value='1002';
+          for(const body of qaCard.querySelectorAll('tbody')) body.replaceChildren(...Array.from(body.children).map(row=>row.cloneNode(true)));
+        });
+        await p.waitForTimeout(1800);
+        assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem('mesai.v3')).ppl['1002']?.days?.[key],before),undefined);
+        await p.evaluate(()=>{
+          portal.setDelay(1400);
+          qaCard.querySelector('#Personel_Id').dispatchEvent(new Event('change'));
+        });
+        await until(p,()=>p.evaluate(key=>JSON.parse(localStorage.getItem('mesai.v3')).ppl['1002']?.days?.[key]?.min===540,after),10000,'new person receives their own data');
+        assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem('mesai.v3')).ppl['1002'].days[key],before),undefined);
+      } finally { await p.ctx.close(); }
+    }
+  });
+
   await test('Split month: Saydam shows the old shortfall and Ters hesap only offers same-month days', async () => {
     const db = JSON.parse(JSON.stringify(DB));
     db['1001']['2026-11'].push(wk('2026-11-30', [['08:00:00', 'G'], ['16:00:00', 'Ç']]));

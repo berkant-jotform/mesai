@@ -30,14 +30,21 @@ var MesaiPersistence = function (storage, key, initial, appearance, normalize) {
     else delete ui.theme;
     return next;
   }
-  function merge(before, local, latest) {
+  function merge(before, local, latest, position) {
     if (JSON.stringify(before) === JSON.stringify(local)) return copy(latest);
+    if (position === 'day') {
+      if (local === undefined && JSON.stringify(before) === JSON.stringify(latest)) return;
+      return copy(MesaiPersistence.preferRead(latest, local));
+    }
+    if (position === 'month' && local != null) return Math.max(latest || 0, local);
     if (!object(local) || (!object(before) && before !== undefined)) return copy(local);
     before = before || {};
     var result = object(latest) ? copy(latest) : {};
     Array.from(new Set(Object.keys(before).concat(Object.keys(local)))).forEach(function (k) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
-      var value = merge(before[k], local[k], result[k]);
+      var child = position === 'records' ? 'day' : position === 'months' ? 'month' : position === 'ppl' ? 'person' :
+        position === 'person' && (k === 'records' || k === 'months') ? k : !position && k === 'ppl' ? 'ppl' : '-';
+      var value = merge(before[k], local[k], result[k], child);
       if (value === undefined) delete result[k]; else result[k] = value;
     });
     return result;
@@ -102,7 +109,7 @@ var MesaiPersistence = function (storage, key, initial, appearance, normalize) {
       edits = edits.filter(function (edit) {
         var path = edit[0];
         return path[0] === 'ui' || path[0] === 'cfg' ||
-          (path[0] === 'ppl' && ['types','plan','ooo','ovr','pick'].indexOf(path[2]) >= 0);
+          (path[0] === 'ppl' && ['types','plan','ooo','ovr','pick','attendanceChoices'].indexOf(path[2]) >= 0);
       });
       if (!edits.length) return;
       var time = typeof performance !== 'undefined' ? Math.floor((performance.timeOrigin + performance.now()) * 1000) : Date.now() * 1000;
@@ -121,12 +128,12 @@ var MesaiPersistence = function (storage, key, initial, appearance, normalize) {
     },
     save: function (current) {
       var keys = entries(), saved = latest(keys);
-      return checkpoint(merge(base, snapshot(current), saved.state), keys, saved.raw);
+      return checkpoint(normalize(merge(base, snapshot(current), saved.state)), keys, saved.raw);
     },
     refresh: function (current) {
       var saved = latest(entries()).state, next = merge(base, snapshot(current), saved);
       base = copy(saved);
-      return restore(next);
+      return restore(normalize(next));
     }
   };
   function pending(before, local, path, edits) {
@@ -140,6 +147,12 @@ var MesaiPersistence = function (storage, key, initial, appearance, normalize) {
       edits.push(local === undefined ? [path] : [path, local]);
     }
   }
+};
+// An attendance read is a unit: its events, official duration and evidence must travel together.
+MesaiPersistence.preferRead = function (previous, incoming) {
+  if (!previous) return incoming;
+  if (!incoming || previous.q > incoming.q || previous.q === incoming.q && previous.at > incoming.at) return previous;
+  return incoming;
 };
 MesaiPersistence.validEdits = function (edits) {
   return Array.isArray(edits) && edits.every(function (edit) {
@@ -178,10 +191,14 @@ MesaiPersistence.valid = function (s) {
   if(u.bookmarkThemes!==undefined&&!obj(u.bookmarkThemes))return false;
   return Object.keys(s.ppl||{}).every(function(id){
     var p=s.ppl[id];if(!obj(p))return false;
-    return ['months','days','events','types','plan','ovr','ooo','pick'].every(function(k){
+    return ['months','days','events','types','plan','ovr','ooo','pick','records','attendanceChoices'].every(function(k){
       var map=p[k];if(map===undefined)return true;if(!obj(map))return false;
       return Object.keys(map).every(function(date){
         var v=map[date];
+        if(k==='records')return obj(v)&&Number.isFinite(v.at)&&[0,1,2].indexOf(v.q)>=0&&
+          (!v.d||obj(v.d)&&Number.isFinite(v.d.first)&&Number.isFinite(v.d.last)&&Number.isFinite(v.d.min))&&
+          (!v.e||Array.isArray(v.e)&&v.e.every(function(e){return obj(e)&&Number.isFinite(e.t)&&(e.k==='G'||e.k==='C');}));
+        if(k==='attendanceChoices')return Number.isFinite(v);
         if(k==='events')return Array.isArray(v)&&v.every(function(e){return obj(e)&&Number.isFinite(e.t)&&(e.k==='G'||e.k==='C');});
         if(['days','plan','ovr','ooo'].indexOf(k)<0)return true;
         if(k==='days')return obj(v)&&['first','last','min'].every(function(f){return Number.isFinite(v[f])&&Math.abs(v[f])<=8640000000000000;})&&v.min>=0&&v.min<=1440&&v.last>=v.first;

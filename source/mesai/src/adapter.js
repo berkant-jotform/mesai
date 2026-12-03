@@ -50,9 +50,26 @@ function MesaiAdapter(C, doc) {
     return Array.prototype.filter.call(tr.children, function (td) { return td.tagName === 'TD' && win.getComputedStyle(td).display !== 'none'; })
       .map(function (td) { return td.textContent.replace(/\s+/g, ' ').trim(); });
   };
+  function rowPerson(row) {
+    var explicit = row.dataset.personId || row.dataset.personelId;
+    if (explicit) return explicit.trim();
+    var table = row.closest('table'), head = table?.tHead?.rows[0] || row.closest('.flexgrid')?.querySelector('thead tr');
+    if (!head) return '';
+    var index = Array.prototype.findIndex.call(head.cells, function (th) {
+      return /^(P|PERSONEL[ _-]*(ID|NO|NUMARASI)|PERSON[ _-]*ID|EMPLOYEE[ _-]*ID|SICIL[ _-]*NO)$/.test(C.fold(th.textContent).trim()) &&
+        win.getComputedStyle(th).display === 'none';
+    });
+    var cell = row.cells[index];
+    return cell && win.getComputedStyle(cell).display === 'none' ? cell.textContent.trim() : '';
+  }
   var busy = function (scope) {
     return Array.prototype.some.call(scope.querySelectorAll('.form_loading_panel, .gBlock, .blockUI, .loading, .spinner, [aria-busy="true"]'), vis);
   };
+  function periodOption(select, month) {
+    return select && Array.prototype.find.call(select.options, function (o) {
+      return real(o) && C.parsePeriod(o.textContent) === month;
+    });
+  }
   function paged(scope) {
     return Array.prototype.some.call(scope.querySelectorAll('.pDiv, .pagination, .pager'), function (e) {
       if (!vis(e)) return false;
@@ -65,27 +82,43 @@ function MesaiAdapter(C, doc) {
   function read(now, opts) {
     opts = opts || {};
     var list = cards(), card = front(list);
-    if (!card) return { code: 'nocard', count: 0 };
+    if (!card) return { code: opts.request ? 'cancelled' : 'nocard', count: 0 };
     var scope = card.scope, base = { count: list.length, scope: scope };
     if (!tracks.has(scope)) tracks.set(scope, { id: ++serial, fp: '', since: 0, tried: {}, waitChange: false, sawChange: false });
     var tr = tracks.get(scope); base.id = tr.id;
     var pSel = findSel(scope, /donem|period/i, 'Donem_Id'), uSel = findSel(scope, /personel|person|employee/i, 'Personel_Id');
-    if (!pSel) return Object.assign(base, { code: 'loading' });
+    var job = opts.request;
+    if (tr.selector !== pSel) { tr.selector = pSel; tr.selection = (tr.selection || 0) + 1; }
+    base.selection = tr.selection; base.periodControl = pSel;
+    if (!pSel) return Object.assign(base, { code: job ? 'cancelled' : 'loading' });
     var opt = pSel.selectedOptions[0], period = real(opt) ? C.parsePeriod(opt.textContent) : null;
+    var selected = uSel && real(uSel.selectedOptions[0]) ? uSel.value : uSel ? null : 'me';
+    base.person = selected;
+    if (job && (job.card !== tr.id || job.selection !== tr.selection || job.selected !== period ||
+      (selected != null ? selected !== job.person : !job.switched))) return Object.assign(base, { code: 'cancelled' });
+    if (pSel.disabled || (uSel && uSel.disabled) || busy(scope) && !(job && job.phase === 'back')) {
+      return Object.assign(base, { code: 'loading', period: period });
+    }
     var want = opts.want || (!period ? C.mkey(now) : null);
     if (want && want !== period) {
-      var o = Array.prototype.filter.call(pSel.options, function (x) { return real(x) && C.parsePeriod(x.textContent) === want; })[0];
-      if (o && !pSel.disabled && tr.tried['p' + want] !== true) { tr.tried['p' + want] = true; arm(tr); choose(pSel, o); return Object.assign(base, { code: 'loading' }); }
+      var o = periodOption(pSel, want);
+      var request = opts.request || true;
+      if (o && tr.tried['p' + want] !== request) {
+        tr.tried['p' + want] = request;
+        if (job) { job.selected = want; job.switched = true; }
+        arm(tr); choose(pSel, o); return Object.assign(base, { code: 'loading' });
+      }
       if (!period) return Object.assign(base, { code: 'period', focus: pSel });
     }
     if (period) delete tr.tried['p' + period];
+    if (busy(scope)) return Object.assign(base, { code: 'loading', period: period });
     if (pSel.disabled || (uSel && uSel.disabled) || busy(scope)) return Object.assign(base, { code: 'loading', period: period });
     var person = 'me', name = '';
     if (uSel) {
       var uo = uSel.selectedOptions[0];
       if (!real(uo)) {
         var opts2 = Array.prototype.filter.call(uSel.options, real);
-        var pick = opts2.filter(function (x) { return x.value === opts.person; })[0] || (opts2.length === 1 ? opts2[0] : null);
+        var pick = opts2.filter(function (x) { return x.value === (job ? job.person : opts.person); })[0] || (!job && opts2.length === 1 ? opts2[0] : null);
         if (pick && tr.tried['u' + period] !== pick.value) { tr.tried['u' + period] = pick.value; arm(tr); choose(uSel, pick); return Object.assign(base, { code: 'loading', period: period }); }
         return Object.assign(base, { code: opts2.length ? 'person' : 'loading', focus: uSel, period: period });
       }
@@ -93,33 +126,71 @@ function MesaiAdapter(C, doc) {
       // A filled selection re-arms auto-pick for the next time the portal clears it.
       Object.keys(tr.tried).forEach(function (k) { if (k[0] === 'u') delete tr.tried[k]; });
     }
-    var days = {}, events = {}, nEv = 0, nDay = 0, bad = 0, stray = 0;
+    var days = {}, events = {}, absent = {}, nEv = 0, nDay = 0, bad = 0, stray = 0, wrongPerson = false;
+    var seen = new Set(), unknown = [];
     Array.prototype.forEach.call(scope.querySelectorAll('tbody > tr'), function (row) {
-      if (row.closest('#mesai-host')) return;
+      if (row.closest('#mesai-host') || !vis(row)) return;
       var cells = cellsOf(row); if (!cells.length || !cells.join('')) return;
-      var r = C.classify(cells); if (!r) return;
+      var r = C.classify(cells);
+      var dayCell = !r && C.parseStamp(cells[0]);
+      var owner = uSel && (r || dayCell) ? rowPerson(row) : '';
+      if (owner && owner !== person) { wrongPerson = true; return; }
+      if (r || dayCell) {
+        var signature = JSON.stringify(cells);
+        seen.add(signature);
+        if (!owner) unknown.push(signature);
+      }
+      if (!r) {
+        var date = dayCell;
+        if (date && C.mkey(date.t) === period && date.t < C.dayStart(now)) {
+          if (row.closest('[id="grid_kesin_giris_cikis"]') && cells.some(function (x) {
+            return /^(kayit yok|kayit bulunamadi|no record)$/.test(C.fold(x).toLowerCase());
+          })) absent[C.dkey(date.t)] = true;
+          else bad++;
+        }
+        return;
+      }
       var t = r.type === 'ev' ? r.t : r.day;
       if (C.mkey(t) !== period || t > now + 60000) { stray++; return; }
       if (r.type === 'ev') { var k = C.dkey(r.t); (events[k] = events[k] || []); if (!events[k].some(function (e) { return e.t === r.t && e.k === r.k; })) { events[k].push({ t: r.t, k: r.k }); nEv++; } }
       else { var dk = C.dkey(r.day); if (days[dk] && days[dk].min !== r.min) bad++; days[dk] = { first: r.first, last: r.last, min: r.min }; nDay++; }
     });
+    if (wrongPerson) return Object.assign(base, { code: 'loading', period: period });
     // Rows from another month mean the grid still shows the previous selection.
     if (stray && !nEv && !nDay) return Object.assign(base, { code: 'loading', period: period });
-    var snap = { person: person, name: name, period: period, days: days, events: events, bad: bad, paged: paged(scope) };
+    var grid = JSON.stringify([days, events, absent]), context = period + '|' + person;
+    if (tr.person && person !== tr.person) {
+      // A repaint is not proof that anonymous rows belong to the newly selected person.
+      if (!seen.size) tr.clearedFor = person;
+      if (!seen.size || unknown.length && (tr.clearedFor !== person ||
+        unknown.some(function (row) { return tr.acceptedRows.has(row); }))) {
+        return Object.assign(base, { code: 'loading', period: period });
+      }
+    }
+    if (tr.person === person && tr.context && context !== tr.context && grid === tr.readyGrid &&
+      tr.readyRevision === tr.revision) return Object.assign(base, { code: 'loading', period: period });
+    var page = paged(scope);
+    var snap = { person: person, name: name, period: period, days: days, events: events, absent: absent, partial: !!(bad || stray || page), paged: page };
     var fp = JSON.stringify(snap);
     if (fp !== tr.fp) { tr.fp = fp; tr.since = Date.now(); return Object.assign(base, { code: 'loading', period: period }); }
     if (Date.now() - tr.since < 450) return Object.assign(base, { code: 'loading', period: period });
     if (tr.waitChange && !tr.sawChange && !nEv && !nDay && Date.now() - tr.armed < 8000) return Object.assign(base, { code: 'loading', period: period });
     tr.waitChange = false;
-    return Object.assign(base, { code: 'ready', snap: snap, fp: fp, period: period });
+    tr.context = context; tr.readyGrid = grid; tr.readyRevision = tr.revision;
+    tr.person = person; tr.acceptedRows = seen; tr.clearedFor = null;
+    return Object.assign(base, { code: 'ready', snap: snap, fp: fp, period: period,
+      observed: job && job.phase === 'load' && period === job.want ? job.started : tr.since });
   }
   function arm(tr) { tr.waitChange = true; tr.sawChange = false; tr.armed = Date.now(); tr.fp = ''; }
   function touched(records) {
     records.forEach(function (r) {
       var n = r.target.nodeType === 1 ? r.target : r.target.parentElement, s = n && n.closest('[id^="form_"], .ui-dialog, [id^="window_"], [role="dialog"], form');
-      var tr = s && tracks.get(s); if (tr && tr.waitChange && !(n.closest && n.closest('select'))) tr.sawChange = true;
+      var tr = s && tracks.get(s);
+      if (tr && r.type !== 'attributes' && (n.closest('tbody') || r.type === 'childList' && Array.prototype.some.call(r.addedNodes, function(e) { return e.nodeType === 1 && (e.matches('tbody') || e.querySelector('tbody')); }))) {
+        tr.revision = (tr.revision || 0) + 1; tr.sawChange = true;
+      }
     });
   }
-  return { read: read, cards: cards, touched: touched };
+  return { read: read, cards: cards, touched: touched, periodOption: periodOption };
 }
 if (typeof module !== 'undefined') module.exports = MesaiAdapter;

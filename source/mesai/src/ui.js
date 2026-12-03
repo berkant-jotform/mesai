@@ -29,6 +29,11 @@
     if (ui.theme === 'bilet') ui.theme = 'cizelge';
     if (ui.theme === 'bozkirday') ui.theme = 'bozkir';
     state.ppl = state.ppl || {};
+    Object.values(state.ppl).forEach(function (p) {
+      if (!p.records) return;
+      p.days = p.days || {}; p.events = p.events || {};
+      Object.keys(p.records).forEach(function (k) { syncRead(p, k); });
+    });
     ui.themeCatalog = THEME_CATALOG;
     return state;
   }
@@ -115,7 +120,7 @@
   var P = function () {
     var id = st.person; if (!id) return null;
     var p = S.ppl[id] = S.ppl[id] || {};
-    ['months', 'days', 'events', 'types', 'plan', 'ovr', 'ooo', 'pick'].forEach(function (k) { p[k] = p[k] || {}; });
+    ['months', 'days', 'events', 'types', 'plan', 'ovr', 'ooo', 'pick', 'records', 'attendanceChoices'].forEach(function (k) { p[k] = p[k] || {}; });
     return p;
   };
   var storeOf = function (p) { return { types: p.types, plan: p.plan, ovr: p.ovr, ooo: p.ooo, pick: p.pick || {}, hol: S.cfg.hol === false ? {} : HOL.LIST }; };
@@ -123,15 +128,35 @@
   var SG = function () { var t = L(); return t.sugg.concat(t.sugg2 || []); };
   var dataOf = function (p) { return { days: p.days, events: p.events, months: p.months }; };
 
-  function merge(snap, now) {
+  function syncRead(p, key) {
+    var r = p.records[key], removed = r.missing && p.attendanceChoices && p.attendanceChoices[key] === r.at;
+    if (r.d && !removed) p.days[key] = r.d; else delete p.days[key];
+    if (r.e && !removed) p.events[key] = r.e; else delete p.events[key];
+  }
+  function disputed(p, key) {
+    var r = p.records[key];
+    return r && r.missing && (r.d || r.e) && Math.abs(p.attendanceChoices[key]) !== r.at;
+  }
+  function merge(snap, now, observed) {
     st.person = snap.person; S.lastPerson = snap.person; st.name = snap.name; st.period = snap.period; st.paged = snap.paged;
     var p = P(), mk = snap.period;
-    [p.days, p.events].forEach(function (o) { Object.keys(o).forEach(function (k) { if (k.slice(0, 7) === mk) delete o[k]; }); });
-    Object.keys(snap.days).forEach(function (k) { p.days[k] = snap.days[k]; });
-    Object.keys(snap.events).forEach(function (k) { p.events[k] = snap.events[k]; });
-    p.months[mk] = now;
+    new Set(Object.keys(snap.days).concat(Object.keys(snap.events), Object.keys(snap.absent))).forEach(function (key) {
+      var d = snap.days[key], e = snap.events[key], old = p.records[key];
+      if (!old && (p.days[key] || p.events[key])) {
+        old = { d: p.days[key], e: p.events[key], q: p.days[key] ? 2 : 1, at: 0 };
+      }
+      if (d || e) {
+        var s = e && C.segments(e, null);
+        var q = snap.partial ? 0 : d || key < C.dkey(now) && s && !s.broken && s.segs.length ? 2 : 1;
+        p.records[key] = MesaiPersistence.preferRead(old, { d: d, e: e, q: q, at: observed });
+      } else if (!snap.partial && !old?.missing) {
+        p.records[key] = MesaiPersistence.preferRead(old, { d: old?.d, e: old?.e, q: 2, at: observed, missing: true });
+      }
+      if (p.records[key]) syncRead(p, key);
+    });
+    if (!snap.partial) p.months[mk] = Math.max(p.months[mk] || 0, now);
     var cut = C.dkey(now - 400 * DAY);
-    ['days', 'events', 'types', 'plan', 'ovr', 'ooo', 'pick'].forEach(function (k) { Object.keys(p[k] || {}).forEach(function (d) { if (d < cut) delete p[k][d]; }); });
+    ['days', 'events', 'types', 'plan', 'ovr', 'ooo', 'pick', 'records', 'attendanceChoices'].forEach(function (k) { Object.keys(p[k] || {}).forEach(function (d) { if (d < cut) delete p[k][d]; }); });
     var today = C.dkey(now); Object.keys(p.plan).forEach(function (d) { if (d < today) delete p.plan[d]; });
     save(false);
   }
@@ -321,18 +346,26 @@
     var due = force || st.dirty || st.code !== 'ready' || st.job || Date.now() - (st.lastRead || 0) > 5000;
     if (due) {
       st.dirty = false; st.lastRead = Date.now();
-      try { r = A.read(now, { want: st.job ? st.job.want : null, person: S.lastPerson }); } catch (e) { r = { code: 'loading', count: 0 }; }
-      if(r.code==='ready'&&!Object.keys(r.snap.days).length&&!Object.keys(r.snap.events).length){var cached=S.ppl[r.snap.person];if(cached&&['days','events'].some(function(k){return Object.keys(cached[k]||{}).some(function(d){return d.slice(0,7)===r.period;});}))r.code='loading';}
+      try { r = A.read(now, { want: st.job ? st.job.want : null, request: st.job, person: S.lastPerson }); } catch (e) { r = { code: 'loading', count: 0 }; }
+      if (r.code === 'cancelled') { st.job = null; st.autoPaused = true; r.code = 'loading'; }
+      if (r.code === 'loading' && (r.id && st.card && r.id !== st.card || r.person && st.person && r.person !== st.person)) st.person = null;
       st.code = r.code; st.count = r.count || 0; st.focusEl = r.focus || null;
       if (r.code === 'ready') {
-        if (r.fp !== st.fp || now - st.readAt > 60000) { merge(r.snap, now); st.fp = r.fp; }
+        if (r.fp !== st.fp || r.id !== st.card || st.job?.phase === 'load' && st.job.want === r.period || now - st.readAt > 60000) {
+          merge(r.snap, now, r.observed); st.fp = r.fp;
+        }
         st.readAt = now; st.scope = r.scope;
+        st.card = r.id; st.selection = r.selection; st.periodControl = r.periodControl;
         var j = st.job;
         if (j && j.phase === 'load' && r.period === j.want) { j.phase = 'back'; j.want = j.restore; }
         else if (j && j.phase === 'back' && r.period === j.restore) st.job = null;
         else if (!j) autoLoad(r.period, now);
       }
-      if (st.job && Date.now() - st.job.at > 25000) { st.tried[st.job.target] = 'fail';if(st.job.phase==='load'&&st.job.want!==st.job.restore){st.job.phase='back';st.job.want=st.job.restore;st.job.at=Date.now();}else st.job=null; }
+      if (st.job && Date.now() - st.job.at > 25000) {
+        if (st.job.phase === 'load' && st.job.want !== st.job.restore) {
+          st.job.phase = 'back'; st.job.want = st.job.restore; st.job.at = Date.now();
+        } else st.job = null;
+      }
     }
     render(now, force);
     bell(now);
@@ -340,18 +373,40 @@
   }
   function needMonths(now) {
     var p = P(); if (!p) return [];
-    var ws = C.weekStart(now) + st.off * 7 * DAY, out = [];
-    for (var i = 0; i < 7; i++) { var d = ws + i * DAY; if (d > C.dayStart(now)) break; var mk = C.mkey(d); if (!p.months[mk] && out.indexOf(mk) < 0) out.push(mk); }
+    var ws = C.weekStart(now) + st.off * 7 * DAY, today = C.dayStart(now), current = C.mkey(today), out = [];
+    var monthStart = today - (new Date(today).getUTCDate() - 1) * DAY;
+    var split = !st.off && C.mkey(ws) !== current, workdays = C.config(S.cfg).days;
+    for (var i = 0; i < 7; i++) {
+      var d = ws + i * DAY; if (d > today) break;
+      var mk = C.mkey(d), key = C.dkey(d), rec = p.records[key], type = p.types[key], hol = S.cfg.hol && HOL.LIST[key];
+      var affected = d < today && workdays.indexOf(i) >= 0 && (!type || type === 'ofis') && (!hol || hol.half || type) && p.ovr[key]?.m == null;
+      var uncertain = affected && (rec?.q === 0 || split && (
+        mk !== current && p.months[mk] < monthStart || (rec ? rec.q < 2 : !p.days[key])
+      ));
+      if ((!p.months[mk] || disputed(p, key) || uncertain) && out.indexOf(mk) < 0) out.push(mk);
+    }
     return out;
   }
+  function loadAttempt(mk, now) { return st.person + '|' + C.dkey(now) + '|' + mk; }
   function autoLoad(period, now) {
-    var miss = needMonths(now).filter(function (mk) { return mk !== period && !st.tried[mk]; })[0];
+    if (st.autoPaused) return;
+    var miss = needMonths(now).filter(function (mk) { return mk !== period && !st.tried[loadAttempt(mk, now)]; })[0];
     if (miss) startJob(miss, period);
   }
-  function startJob(mk, restore) { st.tried[mk] = 'auto'; st.job = { want: mk, target: mk, restore: restore || C.mkey(nowFn()), phase: 'load', at: Date.now() }; }
+  function startJob(mk, restore) {
+    var now = nowFn();
+    st.tried[loadAttempt(mk, now)] = true;
+    var started = Date.now();
+    st.job = { want: mk, target: mk, restore: restore, selected: restore, phase: 'load', at: started, started: started,
+      card: st.card, person: st.person, selection: st.selection };
+  }
+  function onPortalChoice(e) {
+    if (!st.job || !e.isTrusted || !st.scope?.contains(e.target) || e.target.tagName !== 'SELECT') return;
+    st.job = null; st.autoPaused = true; st.dirty = true;
+  }
   var notified = {};
   function bell(now) {
-    var v = st.v; if (!S.ui.bell || !v || !v.goal || !v.today || !v.today.inside) return; var gt = v.goal.t;
+    var v = st.v; if (!S.ui.bell || !v || v.pendingPeriod && v.goal?.week || !v.goal || !v.today || !v.today.inside) return; var gt = v.goal.t;
     if (now >= gt && now - gt < 10 * MIN && !notified[gt]) {
       notified[gt] = 1;
       try { if (window.Notification && Notification.permission === 'granted') new Notification('Mesai', { body: fill(L().notify, { D: hrs(v.goal.week ? v.W : v.cfg.D * MIN) }) + ' · ' + clk(gt), tag: 'mesai' }); } catch (e) { /* ignore */ }
@@ -385,9 +440,9 @@
     var v=st.v,r=v&&v.today;
     if(st.code!=='ready'||!v||!v.thisWeek||!r||!r.office||!r.inside||r.flags.indexOf('open')>=0){soundPrev=null;return;}
     var n={scope:st.person+':'+r.key,person:st.person,date:r.key,weekKey:v.ws,now:now,day:r.actual,weekTarget:v.W,dayTarget:v.cfg.D*MIN-r.half,lead:(+S.ui.soundLead||10)*MIN};
-    n.week=v.done;
+    n.week=v.pendingPeriod?0:v.done;
     var p=P(),edits=v.rows.map(function(row){return [row.key,p.plan[row.key],p.types[row.key],p.ooo[row.key],p.ovr[row.key]];});
-    n.signature=JSON.stringify([n.dayTarget,n.weekTarget,n.lead,r.first,S.cfg.cap,edits]);
+    n.signature=JSON.stringify([n.dayTarget,n.weekTarget,n.lead,r.first,S.cfg.cap,v.pendingPeriod,edits]);
     var list=MesaiMilestones.events(soundPrev,n);soundPrev=n;
     if(!list.length||document.hidden)return;
     var scope=n.scope,signature=n.signature,store;
@@ -406,6 +461,9 @@
     var p = P(); if (!p) return null;
     var v = C.week(dataOf(p), now, S.cfg, storeOf(p), st.off);
     v.p = p;
+    v.pendingMonths = needMonths(now);
+    v.pendingPeriod = v.periods ? v.periods.some(function (period) { return pendingMonth(v, period.month); }) :
+      v.rows.some(function (r) { return disputed(p, r.key) || r.past && r.office && p.records[r.key]?.q === 0; });
     if (v.thisWeek && st.todayKey && st.todayKey !== v.today.key) {
       st.sel = null;
       st.planChange = null;
@@ -416,13 +474,15 @@
       var res = SC.solve(C, dataOf(p), now, S.cfg, storeOf(p), st.ask.sc), tr = res.pv && res.day != null && res.pv.rows[res.day];
       st.ask.res = res; st.ask.store = res.store || null; if (res.kind && !/^(outOfWeek|weekend)$/.test(res.kind)) st.lastSc = { sc: st.ask.sc, day: res.day }; st.ask.opts = (res.kind === 'leave' || res.kind === 'earliest') && tr ? { absorb: tr.key } : {};
     }
-    if (st.ask && st.ask.store && v.thisWeek) st.ask.pv = C.week(dataOf(p), now, S.cfg, st.ask.store, 0, st.ask.opts || {});
+    if (st.ask && st.ask.store && v.thisWeek) st.ask.pv = Object.assign(C.week(dataOf(p), now, S.cfg, st.ask.store, 0, st.ask.opts || {}),
+      { p: p, pendingMonths: v.pendingMonths, pendingPeriod: v.pendingPeriod });
     return v;
   }
   var dayKey = function (v, i) { return v.rows[i] && v.rows[i].key; };
   function rowStatus(r, v) {
     var t = L().st;
     if (r.credit) return { s: (r.hol && r.type === 'tatil' ? holName(r.hol) : L().types[r.type].toLowerCase()) + ' · ' + fill(t.credit, { D: hrs(v.cfg.D * MIN) }), c: 'var(--ok)' };
+    if (v.pendingPeriod && r.past && r.office && pendingMonth(v, C.mkey(r.date))) return { s: L().waitMonth, c: 'var(--goldInk)' };
     if (r.half && !r.today) return { s: holName(r.hol) + ' · ½', c: 'var(--ok)' };
     if (r.flags.indexOf('open') >= 0) return { s: t.open, c: 'var(--bad)' };
     if (r.flags.indexOf('month') >= 0) return { s: t.month, c: 'var(--goldInk)' };
@@ -451,9 +511,13 @@
     return v.periods && v.periods.find(function (p) { return p.month === C.mkey(r.date); });
   }
   function samePeriod(v, a, b) { return !v.periods || C.mkey(a.date) === C.mkey(b.date); }
+  function pendingMonth(v, mk) { return v.pendingMonths?.indexOf(mk) >= 0; }
+  function weeklyValue(v, val) { return v.pendingPeriod ? '—' : val; }
+  function showBank(v) { return !pendingMonth(v, C.mkey(v.now)) && (v.periods ? Math.abs(v.bank) >= MIN : v.bank > 0); }
+
   function bankLabel(v) {
-    var t = L();
-    return '+' + hm(v.bank) + ' ' + t.bank.toLowerCase() + (v.periods ? ' · ' + t.monL[new Date(v.now).getUTCMonth()] : '');
+    var t = L(), amount = C.hm(v.bank, true), label = v.bank < 0 ? t.bankShort : t.bank.toLowerCase();
+    return amount + ' ' + label + (v.periods ? ' · ' + t.monL[new Date(v.now).getUTCMonth()] : '');
   }
   function planning(v) {
     if (!v || !v.thisWeek) return null;
@@ -491,7 +555,7 @@
     if (!p || !p.source) return friday ? surface + syFridayLine(friday) + '</div>' : '';
     var t = L(), en = S.ui.lang === 'en', other = p.row === p.source ? p.related : p.source, period = periodOf(v, p.source);
     var absorber = period ? period.absorber : v.absorber;
-    var gap = v.shortfall > 1000 ? (en ? 'Weekly plan is ' + planDuration(v.shortfall) + ' short' : 'Haftalık hedefe ' + planDuration(v.shortfall) + ' eksik') : '';
+    var gap = v.shortfall > 1000 && !v.pendingPeriod ? (en ? 'Weekly plan is ' + planDuration(v.shortfall) + ' short' : 'Haftalık hedefe ' + planDuration(v.shortfall) + ' eksik') : '';
     var change = st.planChange, before = change && change.person === st.person && change.week === v.ws && change.day === p.source.dow && other && change.ends[other.dow];
     var diff = before && Math.round((other.end - before) / MIN) * MIN;
     var label = other && (t.daysL[other.dow] + ' · ' + (other === p.source ? (en ? 'Your exit' : 'Planladığın çıkış') : hrs(period ? period.target : v.W) + (en ? ' h plan' : ' saat için')));
@@ -575,6 +639,7 @@
     // Simple questions answered by the classic parser still give later follow-ups their context.
     if (sk && !/^(reset|history|leaveNow)$/.test(sk)) { try { var r0 = SC.solve(C, dataOf(P()), now, S.cfg, storeOf(P()), sc); if (r0.kind && r0.day != null && !/^(outOfWeek|weekend)$/.test(r0.kind)) st.lastSc = { sc: sc, day: r0.day }; } catch (x) { /* no context */ } }
     var intent = Q.parse(sc ? sc.norm : text, C.dow(now));
+    if (!intent && sk === 'remaining') intent = { kind: 'remaining' };
     var p = P(), s2 = C.clone(storeOf(p)), opts = {}, t = L();
     ['types', 'plan', 'ooo', 'ovr'].forEach(function (k) { s2[k] = s2[k] || {}; });
     st.ask = { q: text, intent: intent, store: null, opts: null };
@@ -606,6 +671,7 @@
   function dayOf(t) { return C.dow(Math.ceil(t / MIN - 1e-9) * MIN); }   // an end can fall after midnight   // work can run past midnight
   function weekLbl(w) {
     var t = L();
+    if (w.pendingPeriod) return t.waitMonth;
     if (w.shortfall) return fill(t.shortfall, { x: dur(w.shortfall, true) });
     if (w.hit && w.hit.t != null) return t.days[hitDow(w.hit)] + ' ' + clk(w.hit.t);
     if (w.hit) return t.days[w.hit.day.dow] + ' ✓';
@@ -635,6 +701,10 @@
     var eOf = function (d) { var e = null; r.chips.forEach(function (c) { if (c.d === d && c.e != null) e = c.e; }); return e; };
     var tgt = r.W ? fill(T.target, { W: hrs(r.W) }) : '';
     var k = r.kind, row = r.pv && r.day != null ? r.pv.rows[r.day] : null;
+    if (v.pendingPeriod && (/^(remaining|reqLen|avg|check|arrivedCheck|avgDone|target)$/.test(k) ||
+      k === 'done' && r.scope === 'week' || row && (k === 'leave' || k === 'earliest') && pendingMonth(v, C.mkey(row.date)))) {
+      out.kicker = t.week; out.big = t.waitMonth; return out;
+    }
     if (k === 'invalidTime') {
       out.kicker = t.sy.bad; out.big = '—'; out.detail = ''; return out;
     }
@@ -643,7 +713,7 @@
       out.kicker = fill(T.dayGoalK, { d: dN(r.day), D: hrs(r.D) });
       out.big = r.needsEntry ? '—' : clk(r.milestone, row ? row.date : null);
       out.detail = r.needsEntry ? T.dayGoalMissing : fill(r.planned ? T.dayGoalPlan : T.arr, { s: rec(r.start), t: rec(r.start) });
-      if (r.weeklyEnd != null) out.detail += ' · ' + fill(T.dayGoalWeek, { t: dS(dayOf(r.weeklyEnd)) + ' ' + clk(r.weeklyEnd) });
+      if (!v.pendingPeriod && r.weeklyEnd != null) out.detail += ' · ' + fill(T.dayGoalWeek, { t: dS(dayOf(r.weeklyEnd)) + ' ' + clk(r.weeklyEnd) });
       else if (!r.needsEntry) out.detail += ' · ' + weekLbl(v);
       if (r.coreEnd != null) out.tags.push({ l: fill(T.dayGoalCore, { t: clk(r.coreEnd) }), k: 'gold' });
       if (r.coreUnknown) out.tags.push({ l: T.dayGoalUnknown, k: 'bad' });
@@ -664,7 +734,7 @@
       out.detail = (r.held ? fill(T.held, { t: clk(r.end) }) + (hit && hit.t != null ? ' · ' + fill(T.weekAt, { t: dS(hitDow(hit)) + ' ' + clk(hit.t) }) : '') : fill(T.span, { s: clk(r.start), e: clk(r.end), x: dur(r.plan, true) })) + ' · ' + tgt;
       if (row && row.today && !given && st.v && st.v.milestone) out.tags.push({ l: fill(t.dayAlso, { D: hrs(cfgD()), t: clk(st.v.milestone) }), k: 'ok' });
       if (r.late) out.tags.unshift({ l: T.late, k: 'bad' });
-      if (r.pv && r.pv.shortfall) out.tags.unshift({ l: fill(t.shortfall, { x: dur(r.pv.shortfall, true) }), k: 'bad' });
+      if (!v.pendingPeriod && r.pv && r.pv.shortfall) out.tags.unshift({ l: fill(t.shortfall, { x: dur(r.pv.shortfall, true) }), k: 'bad' });
     } else if (k === 'left') { out.kicker = fill(T.leaveK, { d: dN(r.day) }); out.big = rec(r.t); out.detail = fill(T.left, { t: rec(r.t) }); }
     else if (k === 'credit') { out.kicker = dN(r.day); out.big = t.types[r.type]; out.detail = fill(T.credit, { d: dN(r.day), type: t.types[r.type].toLowerCase() }); }
     else if (k === 'arrive') {
@@ -697,7 +767,7 @@
       out.big = dur(r.m);
       out.detail = r.days.map(function (x) { return dS(x.d) + ' ' + hm(x.m); }).join(' · ') + (r.liveToday ? ' · ' + T.liveNote : '');
     } else if (k === 'balance') {
-      out.kicker = T.balK; out.big = r.bal >= 0 ? fill(T.balPlus, { x: hm(r.bal) }) : fill(T.balMinus, { x: hm(-r.bal, true) });
+      out.kicker = T.balK; out.big = pendingMonth(v, C.mkey(v.now)) ? t.waitMonth : r.bal >= 0 ? fill(T.balPlus, { x: hm(r.bal) }) : fill(T.balMinus, { x: hm(-r.bal, true) });
       out.detail = r.todayM != null ? fill(T.balToday, { x: hm(r.todayM) }) + ' / ' + hrs(r.D) + ' ' + t.h : '';
     } else if (k === 'remaining') {
       out.kicker = T.remK; out.big = dur(r.m, true);
@@ -722,10 +792,10 @@
     if (a && a.sc && a.res) return scAnswer(v, a);
     var pv = a && a.pv && a.store ? a.pv : v, out = { tags: [] };
     if (!a || !a.intent) {
-      out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = v.thisWeek ? weekLbl(v) : hm(v.done);
+      out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = v.thisWeek ? weekLbl(v) : weeklyValue(v, hm(v.done));
       var ab = v.absorber;
       if (ab && ab.held) out.tags.push({ l: t.earliest + ' ' + clk(ab.end), k: 'gold' });
-      if (v.bank > 0) out.tags.push({ l: bankLabel(v), k: 'ok' });
+      if (showBank(v)) out.tags.push({ l: bankLabel(v), k: v.bank > 0 ? 'ok' : 'gold' });
       if (v.ooo) out.tags.push({ l: 'OOO ' + hm(v.ooo), k: 'gray' });
       out.detail = v.thisWeek && v.bank > 0 && !v.periods ? t.bankNote : '';
       if (a && a.err) { out.kicker = t.ask; out.big = '?'; out.detail = a.err; out.tags = []; }
@@ -735,10 +805,10 @@
     var leaveOf = function (w) { var ab = w.absorber; return ab && ab.end ? t.days[dayOf(ab.end)] + ' ' + clk(ab.end) : weekLbl(w); };
     if (it.kind === 'when') {
       var ab2 = v.absorber;
-      if (row && ab2 && row.key !== ab2.key && row.end && !row.credit) { out.kicker = fill(A2.whenDay, { d: dN }); out.big = clk(row.end); out.detail = row.planned ? '' : hm(row.plan, true); }
+      if (row && row.end && !row.credit && (v.pendingPeriod ? !pendingMonth(v, C.mkey(row.date)) : ab2 && row.key !== ab2.key)) { out.kicker = fill(A2.whenDay, { d: dN }); out.big = clk(row.end); out.detail = row.planned ? '' : hm(row.plan, true); }
       else { out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = weekLbl(v); if (ab2 && ab2.held) out.tags.push({ l: t.earliest + ' ' + clk(ab2.end), k: 'gold' }); }
-      if (v.bank > 0) out.tags.push({ l: bankLabel(v), k: 'ok' });
-    } else if (it.kind === 'remaining') { out.kicker = A2.remaining; out.big = dur(v.remaining, true); out.detail = hm(v.done) + ' / ' + hrs(v.W) + ' ' + t.h; }
+      if (showBank(v)) out.tags.push({ l: bankLabel(v), k: v.bank > 0 ? 'ok' : 'gold' });
+    } else if (it.kind === 'remaining') { out.kicker = A2.remaining; out.big = v.pendingPeriod ? t.waitMonth : weeklyValue(v, dur(v.remaining, true)); out.detail = v.pendingPeriod ? '' : weeklyValue(v, hm(v.done)) + ' / ' + hrs(v.W) + ' ' + t.h; }
     else if (it.kind === 'reset') { out.kicker = A2.reset; out.big = leaveOf(pv); }
     else if (it.kind === 'plan' || it.kind === 'arrive' || it.kind === 'length') { out.kicker = dN; out.big = clk(row.start) + ' → ' + clk(row.end, row.date); out.detail = hm(row.plan, true) + (row.flags.indexOf('coreStart') >= 0 ? ' · ' + t.flags.coreStart : row.held ? ' · ' + fill(t.held, { t: mm(v.cfg.coreE) }) : ''); }
     else if (it.kind === 'type') { out.kicker = fill(A2.izin, { d: dN, type: t.types[it.type], D: D }); out.big = leaveOf(pv); }
@@ -798,24 +868,24 @@
     if (planned) { lbl = t.days[planned.row.dow] + ' · ' + t.out; big = planned.value; }
     else if (daily) { lbl = t.today + ' · ' + t.out; big = daily.time; }
     else if (v && v.thisWeek) { lbl = t.today; big = row && row.credit ? t.types[row.type] : '—'; }
-    else if (v) { lbl = t.week; big = hm(v.done); }
+    else if (v) { lbl = t.week; big = weeklyValue(v, hm(v.done)); }
     else lbl = L()[st.code] || t.loading;
     if (v && v.thisWeek) {
       f = forecastText(v).big;
       if (friday) {
         fLabel = friday.label;
         f = friday.time;
-      } else if (v.shortfall > 0) {
+      } else if (v.shortfall > 0 && !v.pendingPeriod) {
         fLabel = t.pkGap;
         f = hm(v.shortfall, true);
       } else if (f === big) {
         fLabel = t.remaining;
-        f = hm(v.remaining, true);
+        f = weeklyValue(v, hm(v.remaining, true));
       }
     }
     var adjustment = planned || daily;
-    var pocketNote = [adjustment && dayBalance(adjustment), friday && v.shortfall && t.pkGap + ': ' + hm(v.shortfall, true),
-      v && v.periods && v.bank > 0 && bankLabel(v)].filter(Boolean).join(' · ');
+    var pocketNote = [adjustment && dayBalance(adjustment), v && v.pendingPeriod ? t.waitMonth : friday && v.shortfall && t.pkGap + ': ' + hm(v.shortfall, true),
+      v && v.periods && showBank(v) && bankLabel(v)].filter(Boolean).join(' · ');
     var pct = v && v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 0;
     return '<div class="pk themed-pocket" data-drag><div class="pocket-heading"><span class="dot' + (liveOf(v) ? ' on' : '') + '"></span><a class="pocket-brand" href="'+esc(updateHref())+'" target="_blank" rel="noopener">Mesai <small>v'+VERSION+'</small></a><span class="sp"></span><button class="ib" data-a="cmpx" aria-label="'+t.expand+'" title="'+t.expand+'">'+ic('exp',15)+'</button><button class="ib" data-a="close" aria-label="'+L().closeMesai+'" title="'+L().closeMesai+'">'+ic('x',15)+'</button></div><div class="pocket-values"><span class="pkv"><small>'+esc(lbl)+'</small><b>'+esc(big)+'</b></span><span class="pkv f"><small>'+esc(fLabel)+'</small><b>'+esc(f||'—')+'</b></span></div>'+(pocketNote || planned ? '<div class="plan-pocket">'+esc(pocketNote || planned.goal)+'</div>':'')+'<div class="pocket-meter" role="progressbar" aria-label="'+t.week+'" aria-valuenow="'+pct+'" aria-valuemin="0" aria-valuemax="100"><i class="pkbar" style="width:'+pct+'%"></i></div></div>';
   }
@@ -836,11 +906,11 @@
     else if (daily) {
       body = '<div class="k">' + esc(daily.label) + '</div><div class="bb">' + esc(daily.time) + '</div>' + balanceLine(daily);
     } else if (v.thisWeek && td && td.credit) body = '<div class="k">' + t.today + '</div><div class="bb" style="color:var(--ok);font-size:32px">' + esc(td.hol && td.type === 'tatil' ? holName(td.hol) : t.types[td.type]) + '</div>';
-    else body = '<div class="k">' + (v.thisWeek ? t.today : t.week) + '</div><div class="bb" style="font-size:32px">' + (v.thisWeek ? '—' : hm(v.done)) + '</div>';
+    else body = '<div class="k">' + (v.thisWeek ? t.today : t.week) + '</div><div class="bb" style="font-size:32px">' + (v.thisWeek ? '—' : weeklyValue(v, hm(v.done))) + '</div>';
     var pct = v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 100;
     var f = exitForecast(v, planned ? planned.row : td);
-    var stats = '<div class="cst"><div><small>' + t.remaining + '</small><b>' + hm(v.remaining, true) + '</b>' +
-      (v.periods && v.bank > 0 ? '<small class="exit-detail">' + esc(bankLabel(v)) + '</small>' : '') + '</div>' +
+    var stats = '<div class="cst"><div><small>' + t.remaining + '</small><b>' + weeklyValue(v, hm(v.remaining, true)) + '</b>' +
+      (v.periods && showBank(v) ? '<small class="exit-detail">' + esc(bankLabel(v)) + '</small>' : '') + '</div>' +
       '<div><small>' + esc(f.label) + '</small><b style="color:var(--goldInk)">' + esc(f.time) + '</b>' + (f.detail ? '<small class="exit-detail">' + esc(f.detail) + '</small>' : '') + '</div>' +
       '<div><small>' + t.week + '</small><b>%' + pct + '</b></div></div>';
     var mx = Math.max(v.cfg.D * MIN, Math.max.apply(null, v.rows.slice(0, 5).map(function (r) { return Math.max(r.val || 0, r.count || 0); })));
@@ -871,9 +941,9 @@
     if (v) {
       if (v.periods) out.push('<span class="pill gray" data-month-split>' + esc(v.periods.map(function (p) {
         return t.mon[+p.month.slice(5) - 1] + ' ' + hrs(p.target) + ' ' + t.h + ' · ' +
-          (p.done >= p.target ? '✓' : dur(p.target - p.done, true) + (S.ui.lang === 'en' ? ' left' : ' kaldı'));
+          (v.pendingMonths.indexOf(p.month) >= 0 ? t.waitMonth : p.done >= p.target ? '✓' : dur(p.target - p.done, true) + (S.ui.lang === 'en' ? ' left' : ' kaldı'));
       }).join('  /  ')) + '</span>');
-      if (v.periods && v.bank > 0) out.push('<span class="pill ok" data-month-bank>' + esc(bankLabel(v)) + '</span>');
+      if (v.periods && showBank(v)) out.push('<span class="pill ' + (v.bank > 0 ? 'ok' : 'gold') + '" data-month-bank>' + esc(bankLabel(v)) + '</span>');
       v.rows.forEach(function (r) {
         if (!r.mismatch) return;
         out.push('<button class="pill ' + (r.mismatch.use === 'raw' ? 'gold' : 'gray') + '" data-a="sel" data-v="' + r.dow + '" title="' + esc(t.flags.mismatch) + '">⚠ ' + esc(fill(t.mismPill, { d: t.days[r.dow] + ' ' + new Date(r.date).getUTCDate(), p: hm(r.mismatch.portal), r: hm(r.mismatch.raw) })) + '</button>');
@@ -886,12 +956,23 @@
       });
       var months = {};
       v.issues.forEach(function (i) { if (i.flag === 'month') months[i.month] = 1; });
+      if (v.pendingPeriod) v.pendingMonths.forEach(function (mk) { months[mk] = 1; });
       Object.keys(months).forEach(function (mk) {
         var busy = st.job && st.job.target === mk;
-        out.push('<button class="pill gold" data-a="loadm" data-m="' + mk + '">' + (busy ? '<span class="spin"></span> ' : '') + t.monL[+mk.slice(5) - 1] + ' ' + (busy ? t.loading.toLowerCase() : t.missing + ' · ' + t.load) + '</button>');
+        var checked = v.p.months[mk];
+        out.push('<button class="pill gold" data-a="loadm" data-m="' + mk + '"' + (checked ? ' title="' + esc(t.lastRead + ' ' + dl(checked) + ' ' + rec(checked)) + '"' : '') + (st.job ? ' disabled' : '') + '>' + (busy ? '<span class="spin"></span> ' : '') + t.monL[+mk.slice(5) - 1] + ' · ' + (busy ? t.loading : t.verifyMonth) + '</button>');
       });
     }
     return out.length ? '<div class="notes">' + out.join('') + '</div>' : '';
+  }
+  function attendanceReview(v) {
+    var row = v && v.rows.find(function (r) { return disputed(v.p, r.key); });
+    if (!row) return '';
+    var t = L(), r = v.p.records[row.key], attrs = ' data-k="' + row.key + '" data-at="' + r.at + '" data-person="' + esc(st.person) + '"';
+    return '<div class="notes" data-attendance-review><span class="pill gold">' +
+      esc(fill(t.missingDay, { date: dl(row.date), time: row.actual ? ' · ' + hm(row.actual) : '' })) +
+      '</span><button class="pill gold" data-a="acceptAbsent"' + attrs + '>' + t.removeAttendance +
+      '</button><button class="pill gray" data-a="keepAttendance"' + attrs + '>' + t.keepAttendance + '</button></div>';
   }
   function strip(v) {
     var t = L(), cfg = v.cfg, out = [];
@@ -932,7 +1013,7 @@
     } else if (v.thisWeek) {
       out += '<div><div class="k">' + t.today + '</div><div class="big" style="font-size:40px">—</div><div class="k" style="margin-top:6px">' + t.noEntry + '</div></div>';
     } else {
-      out += '<div><div class="k">' + t.week + '</div><div class="big" style="font-size:44px">' + hm(v.done) + '</div><div class="k">/ ' + hrs(v.W) + ' ' + t.h + '</div></div>';
+      out += '<div><div class="k">' + t.week + '</div><div class="big" style="font-size:44px">' + weeklyValue(v, hm(v.done)) + '</div><div class="k">/ ' + hrs(v.W) + ' ' + t.h + '</div></div>';
     }
     if (v.thisWeek) {
       var f = exitForecast(v, planned ? planned.row : td);
@@ -945,9 +1026,9 @@
     }
     var pct = v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 100, ppct = v.W ? Math.max(0, Math.min(100 - pct, Math.round((v.total - v.done) / v.W * 100))) : 0;
     out += '<div class="sec"><div style="display:flex;justify-content:space-between"><span class="k">' + t.remaining + '</span><b style="font-size:12px">%' + pct + '</b></div>' +
-      '<div class="big" style="font-size:24px;margin-top:1px">' + dur(v.remaining, true) + '</div>' +
+      '<div class="big" style="font-size:24px;margin-top:1px">' + weeklyValue(v, dur(v.remaining, true)) + '</div>' +
       '<div class="bar" style="margin:9px 0 6px"><i style="width:' + pct + '%;background:var(--acc)"></i><i style="left:' + pct + '%;width:' + (v.thisWeek ? ppct : 0) + '%;background:repeating-linear-gradient(90deg,var(--accSoft2) 0 4px,transparent 4px 7px)"></i></div>' +
-      '<div class="k">' + dur(v.done) + ' / ' + hrs(v.W) + ' ' + t.h + '</div></div>';
+      '<div class="k">' + weeklyValue(v, dur(v.done)) + ' / ' + hrs(v.W) + ' ' + t.h + '</div></div>';
     return '<div class="side">' + out + '</div>';
   }
   // Headline label for today's goal: "9 saat tamamlanır", or "45 saat tamamlanır" on the day the week completes.
@@ -961,6 +1042,7 @@
   }
   function forecastText(v) {
     var t = L(), ab = v.absorber;
+    if (v.pendingPeriod) return { big: t.waitMonth, sub: '' };
     if (v.goal && v.goal.week && v.today.end != null) { var la = Math.max(v.today.end, v.goal.t); return { big: (dayOf(la) !== v.today.dow ? t.days[dayOf(la)] + ' ' : '') + clk(la), sub: v.today.held ? t.leaveHeld : '' }; }
     if (v.shortfall) return { big: fill(t.shortfall, { x: dur(v.shortfall, true) }), sub: '' };
     if (v.hit && v.hit.t != null) {
@@ -1219,6 +1301,7 @@
   function reverseDraft(v) {
     var rv = st.rev, end = rv && reverseTime(rv.t);
     if (!v || !v.thisWeek || !rv || rv.mode === 'in' || end == null) return null;
+    if (v.rows[rv.day] && pendingMonth(v, C.mkey(v.rows[rv.day].date))) return null;
     return C.reverse(dataOf(v.p), v.now, S.cfg, storeOf(v.p), dayKey(v, rv.day), end, dayKey(v, rv.from));
   }
   function reverseReadout(label, time) {
@@ -1271,6 +1354,7 @@
       fields = controls(en ? 'Leave on' : 'Çıkacağın gün', day('rd', rv.day)) + controls(t.out, time('rt')) +
         controls(en ? 'Balance on' : 'Telafi günü', day('rf', rv.from));
       if (!balanceDays.length) notes.push(en ? 'Choose another workday in the same month.' : 'Telafi için aynı ayda başka bir iş günü gerekiyor.');
+      if (pendingMonth(v, C.mkey(v.rows[rv.day].date))) notes.push(t.waitMonth);
       draft = reverseDraft(v);
       if (draft) {
         var first = draft.rows[rv.day], second = draft.rows[rv.from];
@@ -1283,7 +1367,7 @@
           var flag = r.flags.find(function (f) { return /^core/.test(f); });
           if (flag) notes.push(t.daysL[r.dow] + ' · ' + t.flags[flag]);
         });
-        notes.push(draft.shortfall > 1000 ? fill(t.shortfall, {x:planDuration(draft.shortfall)}) :
+        notes.push(v.pendingPeriod ? t.waitMonth : draft.shortfall > 1000 ? fill(t.shortfall, {x:planDuration(draft.shortfall)}) :
           (en ? 'Weekly target ' : 'Haftalık hedef ') + hrs(draft.W) + ' ' + t.h);
       }
     }
@@ -1300,14 +1384,14 @@
   }
   function colHead(v, pv) {
     var t = L(), w = pv || v;
-    return '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px"><b style="font-size:14px">' + t.week + '</b><span class="k"><b style="color:var(--ink)">' + hm(v.done) + '</b> / ' + hrs(w.W) + ' · ' + t.remaining.toLowerCase() + ' <b style="color:var(--ink)">' + dur(w.remaining, true) + '</b>' + (pv ? ' · <span style="color:var(--goldInk)">' + t.ask.toLowerCase() + '</span>' : '') + '</span></div>';
+    return '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px"><b style="font-size:14px">' + t.week + '</b><span class="k"><b style="color:var(--ink)">' + weeklyValue(v, hm(v.done)) + '</b> / ' + hrs(w.W) + ' · ' + t.remaining.toLowerCase() + ' <b style="color:var(--ink)">' + dur(w.remaining, true) + '</b>' + (pv ? ' · <span style="color:var(--goldInk)">' + t.ask.toLowerCase() + '</span>' : '') + '</span></div>';
   }
   function rightPanel(v) {
     var t = L(), td = v.today, daily = todayExit(v, td), out = '';
     var planned = planning(v);
     if (planned) out += planHero(v, planned, 'big');
     else if (daily) out += '<div><div class="k" style="font-weight:700">' + esc(daily.label) + '</div><div class="big" style="font-size:44px">' + esc(daily.time) + '</div>' + balanceLine(daily) + '</div>';
-    else out += '<div><div class="k" style="font-weight:700">' + (v.thisWeek ? t.today : t.week) + '</div><div class="big" style="font-size:34px">' + (v.thisWeek ? (td && td.credit ? t.types[td.type] : '—') : hm(v.done)) + '</div></div>';
+    else out += '<div><div class="k" style="font-weight:700">' + (v.thisWeek ? t.today : t.week) + '</div><div class="big" style="font-size:34px">' + (v.thisWeek ? (td && td.credit ? t.types[td.type] : '—') : weeklyValue(v, hm(v.done))) + '</div></div>';
     if (v.thisWeek) {
       var f = exitForecast(v, planned ? planned.row : td);
       out += '<div class="card2" style="background:var(--accSoft)"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span class="k">' +
@@ -1331,7 +1415,7 @@
   }
   function pill(v) {
     if (!S.ui.col) return;
-    var a = v && v.goal ? clk(v.goal.t) : v ? hm(v.done) : '…';
+    var a = v && v.goal ? clk(v.goal.t) : v ? weeklyValue(v, hm(v.done)) : '…';
     PILL.innerHTML = '<span class="dot' + (v && v.today && v.today.inside ? ' on' : '') + '"></span>' + a + (v ? '<small>%' + Math.floor(Math.min(1, v.done / v.W) * 100) + ' · ' + esc(v.thisWeek ? forecastText(v).big : '') + '</small>' : '');
   }
 
@@ -1399,9 +1483,9 @@
     if(daily){var mh=(td.end-td.date)/H;pins+='<span class="dial-pin goal" style="'+position(mh,43.3)+'">'+esc(daily.time)+'</span>';}
     if(planned) pins += '<span class="dial-pin goal plan-pin" style="'+position((planned.exit-planned.row.date)/H,43.3)+'">'+esc(planned.value)+'</span>';
     var label=planned?planned.label:daily?daily.label:v.thisWeek?t.today:t.week;
-    var value=planned?planned.value:daily?daily.time:td&&td.credit?t.types[td.type]:v.thisWeek?'—':hm(v.done);
+    var value=planned?planned.value:daily?daily.time:td&&td.credit?t.types[td.type]:v.thisWeek?'—':weeklyValue(v, hm(v.done));
     var rem=planned?planned.goal:daily?dayBalance(daily):'';
-    return '<div class="clock-body"><div class="dial">'+art('face','dial-face')+art('clock','dial-art')+nums+pins+'<div class="dial-copy"><span class="dial-now">'+(v.thisWeek?(L().now+' ')+rec(v.now):esc(fill(t.weekOf,{a:dl(v.ws),b:dl(v.ws+4*DAY)})))+'</span><div class="k">'+esc(label)+'</div><div class="big"'+(planned?' data-planned-exit aria-live="polite"':'')+'>'+esc(value)+'</div><div class="dial-remaining">'+esc(rem)+'</div><span class="dial-today">'+(planned?esc(planned.detail):esc(t.today+' '+(td?hm(td.actual||td.credit||0):'—')+' / '+hrs(v.cfg.D*MIN)+' '+t.h))+'</span></div><div class="dial-caption">'+(td&&td.first?esc(t.in+' '+rec(td.first)):'')+'</div></div><div class="clock-forecast"><div class="forecast-block">'+forecastSlot(f)+(planned?planLink(v,planned)+(planned.warning?'<div class="plan-warning">'+esc(planned.warning)+'</div>':''):'')+'</div><div><div class="k">'+t.remaining+'</div><div class="big weekly-amount">'+dur(v.remaining,true)+'</div><div class="bar" role="progressbar" aria-label="'+esc(t.week)+'" aria-valuenow="'+pct+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+pct+'%;background:var(--acc)"></i></div><div class="sub">'+dur(v.done)+' / '+hrs(v.W)+' '+t.h+' · '+pct+'%</div></div>'+art('town','clock-town')+'</div></div>'+weekStrip(v,pv)+editor(v);
+    return '<div class="clock-body"><div class="dial">'+art('face','dial-face')+art('clock','dial-art')+nums+pins+'<div class="dial-copy"><span class="dial-now">'+(v.thisWeek?(L().now+' ')+rec(v.now):esc(fill(t.weekOf,{a:dl(v.ws),b:dl(v.ws+4*DAY)})))+'</span><div class="k">'+esc(label)+'</div><div class="big"'+(planned?' data-planned-exit aria-live="polite"':'')+'>'+esc(value)+'</div><div class="dial-remaining">'+esc(rem)+'</div><span class="dial-today">'+(planned?esc(planned.detail):esc(t.today+' '+(td?hm(td.actual||td.credit||0):'—')+' / '+hrs(v.cfg.D*MIN)+' '+t.h))+'</span></div><div class="dial-caption">'+(td&&td.first?esc(t.in+' '+rec(td.first)):'')+'</div></div><div class="clock-forecast"><div class="forecast-block">'+forecastSlot(f)+(planned?planLink(v,planned)+(planned.warning?'<div class="plan-warning">'+esc(planned.warning)+'</div>':''):'')+'</div><div><div class="k">'+t.remaining+'</div><div class="big weekly-amount">'+dur(v.remaining,true)+'</div><div class="bar" role="progressbar" aria-label="'+esc(t.week)+'" aria-valuenow="'+pct+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+pct+'%;background:var(--acc)"></i></div><div class="sub">'+weeklyValue(v, dur(v.done))+' / '+hrs(v.W)+' '+t.h+' · '+pct+'%</div></div>'+art('town','clock-town')+'</div></div>'+weekStrip(v,pv)+editor(v);
   }
   var UPDATE_URL='https://berkant-jotform.github.io/mesai/';
   var latestVersion=null, updateController=null, updateTimer=null;
@@ -1435,9 +1519,9 @@
         '<i>' + (gp ? '<u class="g" style="width:' + gp + '%"></u>' : '') + '<u style="width:' + pct + '%"></u></i></button>';
     }).join('');
     var pct = v.W ? Math.min(100, Math.floor(v.done / v.W * 100)) : 100, ppct = v.thisWeek && v.W ? Math.max(0, Math.min(100 - pct, Math.round((v.total - v.done) / v.W * 100))) : 0, f = v.thisWeek ? forecastText(v) : null;
-    var foot = '<div class="sy-foot"><div class="ft">' + (v.thisWeek ? t.thisWeek : t.week) + '</div><div class="fn">' + hm(v.done) + ' <small>/ ' + hrs(v.W) + ' ' + t.h + '</small></div>' +
+    var foot = '<div class="sy-foot"><div class="ft">' + (v.thisWeek ? t.thisWeek : t.week) + '</div><div class="fn">' + weeklyValue(v, hm(v.done)) + ' <small>/ ' + hrs(v.W) + ' ' + t.h + '</small></div>' +
       '<div class="sy-meter" role="progressbar" aria-label="' + esc(t.week) + '" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"><u style="width:' + pct + '%"></u><u class="g" style="left:' + pct + '%;width:' + ppct + '%"></u></div>' +
-      '<div class="fe">' + t.remaining + ' <b>' + dur(v.remaining, true) + '</b>' + (f ? '<br>' + fcLbl(v) + ' <b' + (v.shortfall ? ' class="warnc"' : '') + '>' + esc(f.big) + '</b>' + (!v.periods && v.bank > 0 ? '<br><span class="fsub">' + esc(bankLabel(v)) + '</span>' : '') : '') + '</div>' +
+      '<div class="fe">' + t.remaining + ' <b>' + weeklyValue(v, dur(v.remaining, true)) + '</b>' + (f ? '<br>' + fcLbl(v) + ' <b' + (v.shortfall ? ' class="warnc"' : '') + '>' + esc(f.big) + '</b>' + (!v.periods && v.bank > 0 ? '<br><span class="fsub">' + esc(bankLabel(v)) + '</span>' : '') : '') + '</div>' +
       '<div class="fe">' + t.target + ' ' + hrs(v.cfg.W * MIN) + (v.ooo ? ' + OOO ' + hm(v.ooo) + ' = ' + hrs(v.W) : '') + ' ' + t.h + ' · <button class="lnk" data-a="set">' + t.core + ' ' + mm(v.cfg.coreS) + '–' + mm(v.cfg.coreE) + '</button></div>' + (v.thisWeek ? '<div class="fe"><button class="lnk" data-a="wreset">' + syIc('reset') + t.resetWeek + '</button></div>' : '') + releaseLink() + '</div>';
     var wk = syWeekLabel(w), lt = y.lights, cmp = tierOf() === 'compact';
     return '<aside class="sy-sb"><div class="sy-top" data-drag><div class="lights"><button class="lc" data-a="close" aria-label="' + esc(t.closeMesai) + '" title="' + esc(lt.close) + '"></button><button class="lm" data-a="min" aria-label="' + esc(lt.min) + '" title="' + esc(lt.min) + '"></button><button class="lx" data-a="' + (cmp ? 'cmpx' : 'cmp') + '" aria-label="' + esc(cmp ? t.expand : lt.cmp) + '" title="' + esc(cmp ? t.expand : lt.cmp) + ' (Alt+K)"></button></div>' +
@@ -1447,6 +1531,7 @@
   }
   function weekForecast(v, f) {
     if (!v.thisWeek) return null;
+    if (v.pendingPeriod) return { label: L().week, time: L().waitMonth };
     if (v.goal && v.goal.week) return { label: goalLbl(v), time: clk(v.goal.t) };
     var time = (f || forecastText(v)).big;
     return time !== '—' ? { label: fcLbl(v), time: time } : null;
@@ -1468,6 +1553,7 @@
     var friday = v.rows[4], t = L(), time;
     if (friday.credit) time = t.types[friday.type];
     else if (!friday.office) time = t.sy.offDay;
+    else if (friday.auto && pendingMonth(v, C.mkey(friday.date))) time = '—';
     else time = friday.past ? rec(friday.last) : clk(plannedEnd(v, friday), friday.date);
     var splitPlan = v.periods && friday.office && !friday.past;
     var label = splitPlan ? (S.ui.lang === 'en' ? 'Friday plan' : 'Cuma planı') : t.daysL[4];
@@ -1526,7 +1612,7 @@
         '" fill="none" stroke="' + stroke + '" stroke-width="' + width + '" stroke-linecap="round" pathLength="100" stroke-dasharray="' + value.toFixed(2) + ' 100"' +
         (transform ? ' transform="' + transform + '"' : '') + '/>';
     };
-    return '<div class="sy-hero"><div class="ring" role="img" aria-label="' + esc(hm(x[0]) + ' / ' + hrs(D) + ' ' + t.h + ' · ' + t.week + ' ' + hm(v.done) + ' / ' + hrs(v.W)) + '"><svg viewBox="0 0 156 156" aria-hidden="true"><defs>' +
+    return '<div class="sy-hero"><div class="ring" role="img" aria-label="' + esc(hm(x[0]) + ' / ' + hrs(D) + ' ' + t.h + ' · ' + t.week + ' ' + weeklyValue(v, hm(v.done)) + ' / ' + hrs(v.W)) + '"><svg viewBox="0 0 156 156" aria-hidden="true"><defs>' +
       '<linearGradient id="syR1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5ac8fa"/><stop offset="1" stop-color="#0060df"/></linearGradient>' +
       '<linearGradient id="syR2" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#b5ec6c"/><stop offset="1" stop-color="#28b04a"/></linearGradient></defs>' +
       '<circle cx="78" cy="78" r="66" fill="none" stroke="rgba(120,120,128,.14)" stroke-width="14"/><circle cx="78" cy="78" r="72.5" fill="none" stroke="rgba(255,255,255,.7)" stroke-width="1"/>' +
@@ -1590,8 +1676,8 @@
     gap = w.thisWeek ? Math.max(0, left - fut) : 0;
     var gapY = 320 - sc(left), gapH = sc(left) - sc(fut);
     if (gap > 1) Rb.push({ m: gapY + gapH / 2, a: 'rev', cls: 'twarn', t: y.unplanned + ' ' + hm(gap, true) });
-    if (left > 0) Rb.push({ key:'remaining', m: topY - 14, anchor: topY, cls: 'tnow', t: y.left + ' ' + hm(left, true) });
-    Rb.push({ key:'total', m: botY, cls: 'tnow', t: 'Σ ' + hm(done) });
+    if (!v.pendingPeriod && left > 0) Rb.push({ key:'remaining', m: topY - 14, anchor: topY, cls: 'tnow', t: y.left + ' ' + hm(left, true) });
+    if (!v.pendingPeriod) Rb.push({ key:'total', m: botY, cls: 'tnow', t: 'Σ ' + hm(done) });
     // Keep the labels separated while their leaders stay anchored to the bands.
     var place = function (arr) {
       arr.sort(function (a, b) { return a.m - b.m; });
@@ -1628,8 +1714,8 @@
         height.toFixed(1) + '" fill="url(#' + fill + ')"/>';
     };
     var f = w.thisWeek ? forecastText(w) : null, friday = fridayExit(v, r);
-    var showFinish = f && !w.shortfall && f.big !== '—' && (!friday || f.big !== t.days[4] + ' ' + friday.time);
-    var small = tierOf() === 'compact', svg = '<svg viewBox="' + (small ? '-40 0 440 660' : '0 0 650 660') + '" role="img" aria-label="' + esc(fill(y.kumAria, { d: hm(done), W: hrs(Wt) })) + '"><defs>' +
+    var showFinish = f && !w.pendingPeriod && !w.shortfall && f.big !== '—' && (!friday || f.big !== t.days[4] + ' ' + friday.time);
+    var small = tierOf() === 'compact', svg = '<svg viewBox="' + (small ? '-40 0 440 660' : '0 0 650 660') + '" role="img" aria-label="' + esc(v.pendingPeriod ? t.waitMonth : fill(y.kumAria, { d: hm(done), W: hrs(Wt) })) + '"><defs>' +
       '<clipPath id="syV"><path d="' + V + '"/></clipPath>' +
       '<linearGradient id="syLq" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7ad3ff"/><stop offset=".55" stop-color="#2a8cf0"/><stop offset="1" stop-color="#0a5fd0"/></linearGradient>' +
       '<linearGradient id="syLp" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fdcff" stop-opacity=".75"/><stop offset="1" stop-color="#4aa8f5" stop-opacity=".75"/></linearGradient>' +
@@ -1656,7 +1742,7 @@
       '<rect x="22" y="18" width="316" height="30" rx="15" fill="url(#syCp)" stroke="rgba(30,50,90,.2)" stroke-width=".8"/><rect x="36" y="22" width="288" height="7" rx="3.5" fill="#fff" opacity=".95"/><rect x="22" y="592" width="316" height="30" rx="15" fill="url(#syCp)" stroke="rgba(30,50,90,.2)" stroke-width=".8"/><rect x="36" y="596" width="288" height="7" rx="3.5" fill="#fff" opacity=".95"/></g>' +
       (small ? '' : labels) + '</svg>';
     var note = w.periods ? (S.ui.lang === 'en' ? '{l} left on top, {d} counted toward the target below.' : 'Üstte kalan {l}, altta hedefe sayılan {d}.') : y.kumNote;
-    return '<div class="sy-kum"><div class="kt"><div class="sy-kday">' + t.daysL[r.dow] + ' ' + dl(r.date) + '</div>' + syHead(v, r) + '<div class="sy-knote">' + esc(fill(note, { l: dur(left, true), d: hm(done) })) + (showFinish ? ' ' + y.lastDrop + ': <b>' + esc(f.big) + '</b>.' : '') + '</div>' +
+    return '<div class="sy-kum"><div class="kt"><div class="sy-kday">' + t.daysL[r.dow] + ' ' + dl(r.date) + '</div>' + syHead(v, r) + '<div class="sy-knote">' + esc(v.pendingPeriod ? t.waitMonth : fill(note, { l: dur(left, true), d: hm(done) })) + (showFinish ? ' ' + y.lastDrop + ': <b>' + esc(f.big) + '</b>.' : '') + '</div>' +
       '<div class="sy-legend"><span><i class="l-fg"></i>' + t.legend.office + '</span><span><i class="l-pl"></i>' + t.legend.plan + '</span><span><i class="l-off"></i>' + t.legend.credit + '</span><span><i class="l-gap"></i>' + y.unplanned.toLowerCase() + '</span></div></div>' + '<div class="sy-kum-visual">' + svg + shortLabels + '<div class="kum-caption">'+esc(t.days[r.dow])+' · '+hm(syVal(r,v)[0])+'</div></div></div>';
   }
   function syBar(v, r) {
@@ -1694,7 +1780,7 @@
     var compact = tierOf() === 'compact', noteBox = notes ? '<div class="sy-notes" role="status">' + notes + '</div>' : '';
     var pops = (st.themes ? themePanel() : '') + (st.set ? settings() : '') + (st.view === 'history' ? savedHistoryPanel() : '') + revPanel(v) + impPanel() +
       (S.ui.ask ? '<section class="sy-askpop" aria-label="' + esc(t.ask) + '">' + panelHead(t.ask, 'question') + askRow(v, false) + '<div class="askp">' + answerPanel(v) + suggestions() + '</div></section>' : '');
-    return '<div class="sy' + (kum ? ' kum' : '') + '">' + sySide(v, w) + '<section class="sy-dt">' + tb + (compact ? '<div class="sy-mini"><span>' + t.remaining + ' <b>' + dur(v.remaining, true) + '</b></span><span>' + hm(v.done) + ' / ' + hrs(v.W) + ' ' + t.h + '</span><button class="ibtn" data-a="wreset" aria-label="' + esc(t.resetWeek) + '" title="' + esc(t.resetWeek) + '">' + syIc('reset') + '</button>' + releaseLink() + '</div>' : '') + '<div class="sy-content">' + title + notices(v) + (kum ? syKum(v, w, r) : syHero(v, r) + syLine(v, r)) + (compact ? noteBox : '') + '</div>' +
+    return '<div class="sy' + (kum ? ' kum' : '') + '">' + sySide(v, w) + '<section class="sy-dt">' + tb + (compact ? '<div class="sy-mini"><span>' + t.remaining + ' <b>' + weeklyValue(v, dur(v.remaining, true)) + '</b></span><span>' + weeklyValue(v, hm(v.done)) + ' / ' + hrs(v.W) + ' ' + t.h + '</span><button class="ibtn" data-a="wreset" aria-label="' + esc(t.resetWeek) + '" title="' + esc(t.resetWeek) + '">' + syIc('reset') + '</button>' + releaseLink() + '</div>' : '') + '<div class="sy-content">' + title + notices(v) + attendanceReview(v) + (kum ? syKum(v, w, r) : syHero(v, r) + syLine(v, r)) + (compact ? noteBox : '') + '</div>' +
       '<div class="sy-low">' + (compact ? '' : noteBox) + planLink(v, planning(v), r) + '<div class="sy-row">' + syBar(v, r) +
       '<button class="sy-ask sy-gl' + (S.ui.ask ? ' on' : '') + '" data-a="askOpen" aria-expanded="' + !!S.ui.ask + '" aria-label="' + t.ask + '" title="' + t.ask + ' (Alt+M)">' + syIc('search') + '</button></div></div>' + pops + '</section></div>';
   }
@@ -1737,7 +1823,7 @@
       if (!day || day.key!==st.rev.key || !syDayEdited(v, day)) st.rev=null;
     }
     var tier = tierOf(); st.narrow = widthFor() < 760;
-    var sig = JSON.stringify([st.code, st.fp, Math.floor(now / 60000), st.off, st.sel, st.view, st.set, st.themes, S.ui.ask, st.ask && st.ask.q, st.rev && [st.rev.mode, st.rev.day, st.rev.t, st.rev.from, st.rev.day2, st.rev.t2], st.undo ? 1 : 0, st.toast, st.storageError, S.cfg, S.ui, p && [p.types, p.plan, p.ovr, p.ooo, p.pick], st.job, st.count, st.paged, isDark(), st.narrow, tier, st.imp ? st.imp.on : 0]);
+    var sig = JSON.stringify([st.code, st.fp, Math.floor(now / 60000), st.off, st.sel, st.view, st.set, st.themes, S.ui.ask, st.ask && st.ask.q, st.rev && [st.rev.mode, st.rev.day, st.rev.t, st.rev.from, st.rev.day2, st.rev.t2], st.undo ? 1 : 0, st.toast, st.storageError, S.cfg, S.ui, p && [p.types, p.plan, p.ovr, p.ooo, p.pick], st.job, v?.pendingMonths, p?.attendanceChoices, st.count, st.paged, isDark(), st.narrow, tier, st.imp ? st.imp.on : 0]);
     if (sig === st.sig && !force) return;
     var editContext=st.person+'|'+(v&&v.rows[st.sel]?v.rows[st.sel].key:'');st.sameEditContext=MAIN.dataset.context===editContext;
     var change = st.planChange;
@@ -1783,6 +1869,7 @@
       html += strip(v) + revPanel(v) + impPanel();
     }
     if(st.storageError)html+='<div class="field-error" role="alert">'+(S.ui.lang==='en'?'Changes could not be saved in this browser. Keep this window open and export a backup from Settings.':'Değişiklikler tarayıcıya kaydedilemedi. Bu pencereyi kapatmadan Ayarlar’dan yedek al.')+'</div>';
+    if (!syFull) html += attendanceReview(v);
     if (st.toast) html += '<div class="toast">' + esc(st.toast) + (st.undo ? '<button data-a="undo" aria-keyshortcuts="Meta+Z Control+Z">' + L().undo + '</button>' : '') + '</div>';
     if(tier==='compact'&&!syFull&&st.themes)html+=themePanel();
     if(tier==='compact'&&!syFull&&st.set)html+=settings();
@@ -1951,7 +2038,12 @@
   function stepEnd(row, delta, minute) {
     var v = st.v, end = row.past || !v.thisWeek ? row.last : plannedEnd(v, row);
     var start = row.first == null ? row.start : row.first;
-    if (minute != null || end != null) editDay('e', Math.max(start == null ? 0 : Math.floor((start - row.date) / MIN),
+    if (minute == null && end == null) {
+      var field = MAIN.querySelector('.sy-bar [data-e="e"],.ed [data-e="e"]');
+      if (field && !field.disabled) fieldError(field, L().enterExitFirst);
+      return;
+    }
+    editDay('e', Math.max(start == null ? 0 : Math.floor((start - row.date) / MIN),
       minute != null ? minute : Math.ceil((end - row.date) / MIN) + delta));
   }
   function editDay(field, raw) {
@@ -2050,7 +2142,18 @@
     if (a === 'oooYes') { if (st.ask && st.ask.sc) { st.ask.sc.oooOK = true; compute(now); } render(now, true); return; }
     if (a === 'askClear') { st.ask = null; st.askText = ''; render(now, true); return; }
     if (a === 'undo') { travelHistory(false); return; }
-    if (a === 'loadm') { delete st.tried[b.dataset.m]; startJob(b.dataset.m, st.period); tick(true); return; }
+    if (a === 'loadm') {
+      if (!st.job && st.code === 'ready' && A.periodOption(st.periodControl, b.dataset.m)) { startJob(b.dataset.m, st.period); tick(true); }
+      else st.periodControl?.focus();
+      return;
+    }
+    if (a === 'acceptAbsent' || a === 'keepAttendance') {
+      var ap = P(), key = b.dataset.k, ar = ap && ap.records[key];
+      if (st.person === b.dataset.person && ar && ar.at === +b.dataset.at && disputed(ap, key)) {
+        mut(function (p) { p.attendanceChoices[key] = a === 'acceptAbsent' ? ar.at : -ar.at; syncRead(p, key); });
+      }
+      return;
+    }
     if (a === 'focus') { var f = st.focusEl; if (f) { try { f.scrollIntoView({ block: 'center' }); f.focus(); if (f.showPicker) f.showPicker(); } catch (x) { /* */ } } return; }
     if (a === 'dayOptions') {
       if (st.rev?.mode==='dayOptions') { dismissPanel('dayOptions'); return; }
@@ -2261,6 +2364,8 @@
     try{var before=historyState();S=persistence.refresh(S);syncHistory(false);var after=historyState();if(st.ask&&st.ask.leaveDate==null&&JSON.stringify([before.cfg,before.edits])!==JSON.stringify([after.cfg,after.edits]))st.ask=null;st.sig='';render(nowFn(),true);}catch(error){st.storageError=true;render(nowFn(),true);}
   }
   window.addEventListener('storage',onStorage);
+  document.addEventListener('input', onPortalChoice, true);
+  document.addEventListener('change', onPortalChoice, true);
   var timer = setInterval(tick, 1000);
   var mq = window.matchMedia && matchMedia('(prefers-color-scheme: dark)'), onMq = function () { if (S.ui.look === 'auto') render(nowFn(), true); };
   if (mq && mq.addEventListener) mq.addEventListener('change', onMq);
@@ -2270,7 +2375,7 @@
     variant: BUILD.theme,
     build: BUILD.build,
     poke: function () { openingAt=Date.now();openingRequested=true;clearTimeout(openingTimer);S.ui.col = false; save(); st.fp = ''; st.placed = !!S.ui.pos; tick(true); },
-    close: function () { closed=true;clearTimeout(openingTimer);motion.destroy();clearTimeout(obsT);clearTimeout(st.tt);stopSound();if(soundContext)soundContext.close().catch(function(){});Object.keys(artCache).forEach(function(k){artCache[k].close();});clearTimeout(updateTimer);if(updateController)updateController.abort(); clearInterval(timer);window.removeEventListener('storage',onStorage); obs.disconnect(); window.removeEventListener('keydown', onKey); window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel',onUp); window.removeEventListener('resize', onResize); if (mq && mq.removeEventListener) mq.removeEventListener('change', onMq); host.remove(); delete window.__mesai; },
+    close: function () { closed=true;document.removeEventListener('input',onPortalChoice,true);document.removeEventListener('change',onPortalChoice,true);clearTimeout(openingTimer);motion.destroy();clearTimeout(obsT);clearTimeout(st.tt);stopSound();if(soundContext)soundContext.close().catch(function(){});Object.keys(artCache).forEach(function(k){artCache[k].close();});clearTimeout(updateTimer);if(updateController)updateController.abort(); clearInterval(timer);window.removeEventListener('storage',onStorage); obs.disconnect(); window.removeEventListener('keydown', onKey); window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel',onUp); window.removeEventListener('resize', onResize); if (mq && mq.removeEventListener) mq.removeEventListener('change', onMq); host.remove(); delete window.__mesai; },
     state: function () { return { st: st, S: S }; },
     motionState: function(){return Object.assign({openingPending:openingRequested},motion.inspect());}
   };

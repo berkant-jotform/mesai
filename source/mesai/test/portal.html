@@ -27,6 +27,7 @@ window.portal = (function () {
     const raw = [], off = [];
     days.forEach(d => {
       const dt = new Date(d.date + 'T00:00:00Z');
+      if (d.absent) { off.push([fmt(dt), person, 'Kayıt yok']); return; }
       d.ev.forEach(([hm, k]) => { const [h, m, sx] = hm.split(':').map(Number); raw.push([fmt(dt, h, m, sx), person, k, 'PDKS']); });
       if (d.official !== false && d.ev.length >= 2 && d.ev[d.ev.length - 1][1] === 'Ç' && !d.today) {
         const [h1, m1, s1] = d.ev[0][0].split(':').map(Number), [h2, m2, s2] = (d.officialLast || d.ev[d.ev.length - 1][0]).split(':').map(Number);
@@ -65,7 +66,7 @@ window.portal = (function () {
         const { raw, off } = rowsFor(ps.value, per.value);
         w.querySelector('#grid_kesin_giris_cikis tbody').innerHTML = table(off, 1);
         w.querySelector('.gridContainer tbody').innerHTML = table(raw, 1);
-        if (opts.paged) w.querySelector('.pDiv').textContent = 'Sayfa 1 / 3';
+        w.querySelector('.pDiv').textContent = opts.paged ? 'Sayfa 1 / 3' : 'Sayfa 1 / 1';
       }, delay);
     }
     per.addEventListener('change', () => {

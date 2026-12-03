@@ -4,6 +4,12 @@ ARGE Portal çalışma saatlerini hesapla ve haftanı planla. / Calculate work h
 
 **Version:** [version.json](version.json) · Tarayıcı yer işareti aracı. Önizleme örnek veri kullanır; gerçek portal hesabı gerektirmez.
 
+## 3.6.10
+
+- İki aya yayılan haftalarda Mesai önce bu tarayıcıda doğrulanmış ARGE kayıtlarını kullanır. Eksik ayı bir kez okumayı dener ve seçili aya döner. Doğrulanamayan ay beklemede görünür.
+- Eksik portal görünümü, daha önce doğrulanmış bir kaydı silmez. ARGE bir kaydın artık bulunmadığını doğrularsa Mesai önce sorar.
+- Fazla çalışma ve telafi, ait oldukları ayın hedefi üzerinden hesaplanır.
+
 ## 3.6.9
 
 - Ay değişen haftalarda o ayın fazla çalışma süresi yeniden görünüyor. Kum saati, toplamın ne kadarının hedefe sayıldığını gösteriyor.

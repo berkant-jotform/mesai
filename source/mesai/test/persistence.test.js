@@ -58,6 +58,33 @@ check('failed writes retain the edit for a later retry',()=>{
 check('malformed saved JSON is not silently replaced with defaults',()=>{
   const c=make(),before=saved;saved='{bad';assert.throws(()=>c.store.save(c.state));assert.equal(saved,'{bad');saved=before;
 });
+check('older or partial attendance cannot win against a complete daily record',()=>{
+  const day='2026-11-13', first=Date.UTC(2026,10,13,8), final={q:2,at:200,d:{first,last:first+36000000,min:600}};
+  const newer=make(),older=make(),partial=make();
+  newer.state.ppl['1001'].records={[day]:final};newer.state.ppl['1001'].months={'2026-11':200};
+  newer.state.ppl['1001'].plan[day]={e:1080};newer.store.save(newer.state);
+  older.state.ppl['1001'].records={[day]:{q:2,at:100,d:{first,last:first+32400000,min:540}}};
+  older.state.ppl['1001'].months={'2026-11':100};older.state.ppl['1001'].ooo[day]={m:30};older.store.save(older.state);
+  partial.state.ppl['1001'].records={[day]:{q:0,at:300,e:[{k:'G',t:first}]}};
+  const state=partial.store.save(partial.state).ppl['1001'];
+  assert.deepEqual(state.records[day],final);assert.equal(state.months['2026-11'],200);
+  assert.equal(state.plan[day].e,1080);assert.equal(state.ooo[day].m,30);
+});
+check('concurrent complete and newer partial reads converge in either commit order',()=>{
+  const day='2026-11-13', first=Date.UTC(2026,10,13,8);
+  const complete={q:2,at:100,d:{first,last:first+32820000,min:547}};
+  const partial={q:0,at:200,e:[{k:'G',t:first}]};
+  for(const order of [[complete,partial],[partial,complete]]){
+    saved=JSON.stringify(initial);
+    const tabs=order.map(()=>make());
+    for(let i=0;i<tabs.length;i++){
+      const {state,store}=tabs[i];
+      state.ppl['1001'].records={[day]:order[i]};
+      store.save(state);
+    }
+    assert.deepEqual(JSON.parse(saved).ppl['1001'].records[day],complete);
+  }
+});
 // Execute the real widget startup/save block, including defaults and migrations.
 const ui=fs.readFileSync(require.resolve('../src/ui.js'),'utf8');
 const startup=ui.slice(ui.indexOf("  var KEY ="),ui.indexOf('  var nowFn ='));
