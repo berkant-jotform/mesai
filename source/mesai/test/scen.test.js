@@ -95,9 +95,9 @@ ok('fuzz does not throw', () => {
 });
 
 // ---------- solving ----------
-ok('real sentence: Friday held at 16:00, week done 14:12', () => {
+ok('real sentence: Friday ends when the week is done, 14:12', () => {
   const r = S('her gün 10 saat yapsam cuma 8 de geldiğimde kaçta çıkarım');
-  assert.equal(r.kind, 'leave'); assert.equal(r.day, 4); assert.equal(clk(r.end), '16:00'); assert.equal(r.held, true);
+  assert.equal(r.kind, 'leave'); assert.equal(r.day, 4); assert.equal(clk(r.end), '14:12');
   assert.equal(clk(r.pv.hit.t), '14:12');
 });
 ok('9 h each → Friday 16:12', () => { const r = S('her gün 9 saat yapsam cuma 8de gelsem kaçta çıkarım'); assert.equal(clk(r.end), '16:12'); assert.equal(r.held, false); });
@@ -109,9 +109,9 @@ ok('reqLen: Friday 14:00 calculates directly; optional OOO is separate', () => {
 });
 ok('arrive Thursday 15:00 is calculated with a core-hours note', () => { const r = S('perşembe 15\'te çıkmak istiyorum kaçta gelmeliyim'); assert.equal(r.kind, 'arrive'); assert.equal(r.s, 408); assert.equal(r.W,45*H); assert.ok(r.coreHint); });
 ok('arrive Thursday 15:00 → 05:48 (46 h)', () => { const r = S('perşembe 15\'te çıkmak istiyorum kaçta gelmeliyim', {}, true); assert.equal(r.kind, 'arrive'); assert.equal(r.s, 348); assert.equal(r.W, 46 * H); assert.ok(r.early); });
-ok('arrive Friday 17:00 with banked hours → capped at core start', () => {
+ok('arrive Friday 17:00 with banked hours → exact arrival with a team-hours reminder', () => {
   const r = S('her gün 10 saat yapsam cuma 17de çıkmak için kaçta gelmeliyim');
-  assert.equal(r.kind, 'arrive'); assert.equal(r.s, 600); assert.ok(r.capped);
+  assert.equal(r.kind, 'arrive'); assert.equal(r.s, 648); assert.ok(r.coreHint);
 });
 ok('done = 20:43', () => { const r = S('bu hafta kaç saat yaptım'); assert.equal(C.hm(r.m), '20:43'); });
 ok('balance = +0:48', () => { const r = S('kaç saat fazlam var'); assert.equal(C.hm(r.bal), '0:48'); });
@@ -123,14 +123,14 @@ ok('check before core', () => { const r = S('16dan önce çıkabilir miyim'); as
 ok('izin Thursday → Friday 17:12', () => { const r = S('yarın izinliyim cuma kaçta çıkarım'); assert.equal(clk(r.end), '17:12'); });
 ok('remaining', () => { const r = S('ne kadar kaldı'); assert.equal(hm(r.m), '24:17'); });
 ok('remaining with Friday izin', () => { const r = S('cuma izin alsam bu hafta kaç saat daha çalışmam lazım'); assert.equal(hm(r.m), '15:17'); });
-ok('past days skipped with a warning', () => { const r = S('pzt 9-18 sal 8-19 çarşamba 10 saat perşembe 9.5 saat cuma kaçta çıkarım'); assert.ok(r.chips.some(c => c.w === 'past')); assert.equal(clk(r.end), '16:00'); });
+ok('past days skipped with a warning', () => { const r = S('pzt 9-18 sal 8-19 çarşamba 10 saat perşembe 9.5 saat cuma kaçta çıkarım'); assert.ok(r.chips.some(c => c.w === 'past')); assert.equal(clk(r.end), '15:42'); });
 ok('holiday credit and half day', () => {
   const st = { hol: { '2026-11-05': { n: 'X', half: false }, '2026-11-06': { n: 'Y', half: true } } };
   const w = C.week(data(), NOW, {}, st, 0);
   assert.equal(w.rows[3].type, 'tatil'); assert.equal(w.rows[3].credit, 9 * H);
   assert.equal(w.rows[4].half, 4.5 * H); assert.equal(w.rows[4].office, true);
   // Mon+Tue 18:48 + Wed 9 + Thu 9 credit + Fri half 4:30 → Fri needs 3:42 more work
-  assert.equal(C.hm(w.rows[4].need - w.rows[4].half, false, true), '3:42'); assert.equal(C.hm(w.rows[4].plan), '4:00'); assert.ok(w.rows[4].held);
+  assert.equal(C.hm(w.rows[4].need - w.rows[4].half, false, true), '3:42'); assert.equal(C.hm(w.rows[4].plan, false, true), '3:42');
   const w2 = C.week(data(), NOW, {}, Object.assign({ types: { '2026-11-05': 'ofis' } }, st), 0);
   assert.equal(w2.rows[3].type, 'ofis');
 });

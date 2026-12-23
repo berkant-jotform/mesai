@@ -245,7 +245,7 @@ var MesaiCore = (function () {
       var s = r.date + sm * MIN;
       return r.today && !typed ? Math.max(now, s) : s;   // a typed later arrival today is a plan, not "now"
     };
-    // Core window: a planned office day may not start after core start or end before core end,
+    // Team hours: note a planned office day that starts after them or ends before them,
     // unless an OOO interval covers the gap. Duration-only OOO leaves compliance unknown.
     var coreCheck = function (r) {
       if (!core || !r.office) return;
@@ -258,8 +258,7 @@ var MesaiCore = (function () {
         if (end <= ce - MIN && !(r.today && !r.inside && r.last != null && !r.planned)) {
           if (covers(end, ce)) return;
           if (unknown) { r.flags.push('coreUnknown'); return; }
-          if (PL[r.key] && PL[r.key].softCore) { r.flags.push('coreEarly'); return; }
-          r.plan = ce - r.start; r.held = true;
+          r.flags.push('coreEarly');   // team hours are a reminder; they never change the plan
         }
       }
       if (r.past && r.last != null && r.last <= ce - MIN && !covers(r.last, ce) && r.actual > 0) r.flags.push(unknown ? 'coreUnknown' : 'coreEarly');
@@ -268,6 +267,7 @@ var MesaiCore = (function () {
       return r.cutoff && start != null ? Math.min(duration, Math.max(0, r.cutoff - start)) : duration;
     };
     var creditFor = function (r, start, duration) {
+      if (!r.workday) return 0;   // attendance on a day off is shown but does not count toward the target
       var hours = inMonth(r, start, duration);
       return r.credit ? Math.max(hours, r.credit) : hours + r.half;
     };

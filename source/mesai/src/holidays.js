@@ -1,8 +1,8 @@
 // Mesai holidays: Jotform Türkiye company calendar + a local .ics importer (Google Calendar export).
 // Nothing is fetched; the list ships inside mesai.js and updates with it.
 var MesaiHolidays = (function () {
-  // src: 'jotform' = 2026 Jotform Global Holiday Calendar (TR column), 'resmi' = official TR calendar
-  // (Jotform's own 2027 calendar was not available when this list was made). At Jotform arife is a full day off.
+  // src: 'jotform' = Jotform company holidays 2026 and 2027 (TR entries), 'resmi' = official TR calendar.
+  // The 2027 company file puts Kurban Bayramı arifesi on 1 May; the official eve is Saturday 15 May. At Jotform arife is a full day off.
   var R = [
     ['2026-01-01', 'Yılbaşı', 'New Year’s Day', 'jotform'],
     ['2026-01-02', 'İdari izin', 'Administrative leave', 'jotform'],
@@ -23,22 +23,25 @@ var MesaiHolidays = (function () {
     ['2026-08-30', 'Zafer Bayramı', 'Victory Day', 'jotform'],
     ['2026-10-28', 'İdari izin', 'Administrative leave', 'jotform'],
     ['2026-10-29', 'Cumhuriyet Bayramı', 'Republic Day', 'jotform'],
-    ['2027-01-01', 'Yılbaşı', 'New Year’s Day', 'resmi'],
-    ['2027-03-08', 'Ramazan Bayramı arifesi', 'Ramadan Feast eve', 'resmi'],
-    ['2027-03-09', 'Ramazan Bayramı', 'Ramadan Feast', 'resmi'],
-    ['2027-03-10', 'Ramazan Bayramı', 'Ramadan Feast', 'resmi'],
-    ['2027-03-11', 'Ramazan Bayramı', 'Ramadan Feast', 'resmi'],
-    ['2027-04-23', 'Ulusal Egemenlik ve Çocuk Bayramı', 'National Sovereignty and Children’s Day', 'resmi'],
-    ['2027-05-01', 'Emek ve Dayanışma Günü', 'Labour and Solidarity Day', 'resmi'],
+    ['2027-01-01', 'Yılbaşı', 'New Year’s Day', 'jotform'],
+    ['2027-03-08', 'Ramazan Bayramı arifesi', 'Ramadan Feast eve', 'jotform'],
+    ['2027-03-09', 'Ramazan Bayramı', 'Ramadan Feast', 'jotform'],
+    ['2027-03-10', 'Ramazan Bayramı', 'Ramadan Feast', 'jotform'],
+    ['2027-03-11', 'Ramazan Bayramı', 'Ramadan Feast', 'jotform'],
+    ['2027-03-12', 'İdari izin', 'Administrative leave', 'jotform'],
+    ['2027-04-23', 'Ulusal Egemenlik ve Çocuk Bayramı', 'National Sovereignty and Children’s Day', 'jotform'],
+    ['2027-05-01', 'Emek ve Dayanışma Günü', 'Labour and Solidarity Day', 'jotform'],
     ['2027-05-15', 'Kurban Bayramı arifesi', 'Sacrifice Feast eve', 'resmi'],
-    ['2027-05-16', 'Kurban Bayramı', 'Sacrifice Feast', 'resmi'],
-    ['2027-05-17', 'Kurban Bayramı', 'Sacrifice Feast', 'resmi'],
-    ['2027-05-18', 'Kurban Bayramı', 'Sacrifice Feast', 'resmi'],
-    ['2027-05-19', 'Kurban Bayramı · 19 Mayıs', 'Sacrifice Feast · Youth Day', 'resmi'],
-    ['2027-07-15', 'Demokrasi ve Milli Birlik Günü', 'Democracy and National Unity Day', 'resmi'],
-    ['2027-08-30', 'Zafer Bayramı', 'Victory Day', 'resmi'],
-    ['2027-10-28', 'Cumhuriyet Bayramı arifesi', 'Republic Day eve', 'resmi'],
-    ['2027-10-29', 'Cumhuriyet Bayramı', 'Republic Day', 'resmi']
+    ['2027-05-16', 'Kurban Bayramı', 'Sacrifice Feast', 'jotform'],
+    ['2027-05-17', 'Kurban Bayramı', 'Sacrifice Feast', 'jotform'],
+    ['2027-05-18', 'Kurban Bayramı', 'Sacrifice Feast', 'jotform'],
+    ['2027-05-19', 'Kurban Bayramı · 19 Mayıs', 'Sacrifice Feast · Youth Day', 'jotform'],
+    ['2027-05-20', 'İdari izin', 'Administrative leave', 'jotform'],
+    ['2027-05-21', 'İdari izin', 'Administrative leave', 'jotform'],
+    ['2027-07-15', 'Demokrasi ve Milli Birlik Günü', 'Democracy and National Unity Day', 'jotform'],
+    ['2027-08-30', 'Zafer Bayramı', 'Victory Day', 'jotform'],
+    ['2027-10-28', 'İdari izin', 'Administrative leave', 'jotform'],
+    ['2027-10-29', 'Cumhuriyet Bayramı', 'Republic Day', 'jotform']
   ];
   var LIST = {};
   R.forEach(function (x) { LIST[x[0]] = { n: x[1], en: x[2], src: x[3], half: !!x[4] }; });
@@ -77,6 +80,8 @@ var MesaiHolidays = (function () {
     var out = {};
     evs.forEach(function (e) {
       if (!e.s || e.status === 'CANCELLED') return;
+      // The company calendar mixes every country's holidays; only the ones marked TR are days off here.
+      if (/^COMPANY HOLIDAY\b/.test(fold(e.title)) && !/\bTR\b/.test(fold(e.title))) return;
       var f = fold(e.title) + ' ' + fold(e.xt), kind = OOO.test(f) || /OUTOFOFFICE|OOF/.test(f) ? 'ooo' : HOL.test(f) ? 'tatil' : LEAVE.test(f) ? 'izin' : null;
       if (!kind) return;
       var s = e.s.t, en = e.e ? e.e.t : (e.s.allDay ? s + DAY : s + 3600000);

@@ -504,7 +504,7 @@ var MesaiScen = (function () {
         var arr = fe - need, latest = cfg.coreE > cfg.coreS && !s2.ooo[trow.key] ? cfg.coreS : null;
         if (s2.ooo[trow.key] && s2.ooo[trow.key].s != null && s2.ooo[trow.key].s <= cfg.coreS) latest = null;
         out.s = arr; out.e = fe; out.need = need; out.W = pv2.W; out.ooo = pv2.W - cfg.W * MIN;
-        if (latest != null && arr > latest) { out.capped = true; out.latest = latest; out.extra = (arr - latest); out.s = latest; }
+        if (latest != null && arr > latest) { chips.push({ k: 'core', d: trow.dow, cs: cfg.coreS, ce: cfg.coreE }); out.coreHint = true; }
         out.early = out.s < 360;
         s2.plan[trow.key] = Object.assign({}, keep || {}, { s: out.s, e: fe });
         out.pv = week(s2); applyStore.plan[trow.key] = { s: out.s, e: fe };

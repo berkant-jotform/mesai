@@ -67,7 +67,8 @@ var MesaiPersistence = function (storage, key, initial, appearance, normalize) {
   }
   function latest(keys) {
     var raw = storage.getItem(key);
-    var state = raw === null ? copy(seed) : JSON.parse(raw);
+    // If the portal wiped storage while the tool is open, what this tab already knows is the best copy.
+    var state = raw === null ? copy(base) : JSON.parse(raw);
     if (!MesaiPersistence.valid(state)) throw Error('Invalid Mesai storage');
     var applied = Array.isArray(state._appliedEdits) ? state._appliedEdits : [];
     delete state._appliedEdits;
@@ -178,6 +179,25 @@ MesaiPersistence.indexedLock = function (indexedDB, name) {
         tx.onabort = tx.onerror = function () { reject(tx.error || Error('Mesai storage lock interrupted')); };
       });
     });
+  };
+};
+// A second copy outside localStorage: the portal's own "reset" runs localStorage.clear(), which takes Mesai's data with it.
+MesaiPersistence.vault = function (indexedDB, name) {
+  function run(mode, act) {
+    return new Promise(function (resolve, reject) {
+      var open = indexedDB.open(name, 1);
+      open.onupgradeneeded = function () { open.result.createObjectStore('state'); };
+      open.onerror = open.onblocked = function () { reject(open.error || Error('Mesai backup unavailable')); };
+      open.onsuccess = function () {
+        var db = open.result, tx = db.transaction('state', mode), request = act(tx.objectStore('state'));
+        tx.oncomplete = function () { db.close(); resolve(request.result); };
+        tx.onabort = tx.onerror = function () { db.close(); reject(tx.error); };
+      };
+    });
+  }
+  return {
+    get: function () { return run('readonly', function (s) { return s.get('latest'); }); },
+    put: function (json) { return run('readwrite', function (s) { return s.put(json, 'latest'); }); }
   };
 };
 // Validate before touching the live state. A wrong file must never partially restore.

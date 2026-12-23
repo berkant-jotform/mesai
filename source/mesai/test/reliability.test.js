@@ -16,7 +16,7 @@ for(const start of ['2026-11-02','2026-11-30','2026-12-28','2027-02-01'])for(con
   let actual=0;
   if(i<dow&&(i+mode)%4!==0){actual=(8*60+i*15)*MIN;data.days[key]={first:date+8*H,last:date+8*H+actual,min:actual/MIN};}
   if(i===dow&&working){actual=5*H;data.events[key]=[{t:date+8*H,k:'G'},{t:date+12*H,k:'C'},{t:date+12*H+30*MIN,k:'G'}];}
-  if(i<=dow)actualByMonth[month]=(actualByMonth[month]||0)+(credit?Math.max(actual,daily*H):actual);
+  if(i<=dow)actualByMonth[month]=(actualByMonth[month]||0)+(credit?Math.max(actual,daily*H):working?actual:0);
   if(i===1&&working){store.ooo[key]={m:30};oooByMonth[month]=ooo=30*MIN;}
   if(i>dow)store.plan[key]={s:8*60,e:19*60};
  }

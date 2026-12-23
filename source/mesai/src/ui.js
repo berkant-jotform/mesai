@@ -59,6 +59,30 @@
   } catch (e) { /* Leave old pending data in place if the migration could not finish. */ }
   var closed = false, writeLock = typeof navigator !== 'undefined' && navigator.locks;
   var fallbackLock = browser && typeof indexedDB !== 'undefined' && MesaiPersistence.indexedLock(indexedDB, KEY + '.writes');
+  var vault = null, vaultReady = false, vaulted = null, recovering = null;
+  try { vault = browser && indexedDB ? MesaiPersistence.vault(indexedDB, KEY + '.backup') : null; } catch (e) { /* Blocked: localStorage still works. */ }
+  function mirror() {
+    if (!vaultReady) return;   // never overwrite a copy that has not been read yet
+    var json = localStorage.getItem(KEY);
+    if (!json || json === vaulted) return;
+    vaulted = json; vault.put(json).catch(function () { vaulted = null; });
+  }
+  function recoverWiped() {
+    var wiped; try { wiped = localStorage.getItem(KEY) === null; } catch (e) { return; }
+    if (!vault) return;
+    if (!wiped) { vaultReady = true; return; }
+    // Hold writes until the copy is read, so an empty start cannot replace it.
+    recovering = Promise.race([
+      vault.get().then(function (json) {
+        vaultReady = true;
+        if (closed || !json || localStorage.getItem(KEY) !== null || !MesaiPersistence.valid(JSON.parse(json))) return;
+        localStorage.setItem(KEY, json);
+        S = persistence.refresh(S); history = null; st.placed = false; st.sig = ''; st.fp = '';
+        toast(L().restored); tick(true);
+      }),
+      new Promise(function (resolve) { setTimeout(resolve, 1500); })
+    ]).catch(function () { /* Continue with what the portal shows. */ }).then(function () { recovering = null; });
+  }
   function save(record, backup, undo) {
     syncHistory(record !== false);
     if (!backup && (record !== false || undo)) {
@@ -79,6 +103,7 @@
         var changed = JSON.stringify(next) !== JSON.stringify(S), hadError = st && st.storageError;
         if (changed) S = next;
         if (st) st.storageError = false;
+        mirror();
         if (backup) history = null;
         syncHistory(false);
         if (browser && !closed && (changed || hadError)) render(nowFn(), false);
@@ -86,12 +111,15 @@
       } catch (e) { return failed(); }
     }
     // Hold the shared lock from the storage read through the complete write.
-    try {
-      if (writeLock) return writeLock.request(KEY, write).catch(failed);
-      if (fallbackLock) return fallbackLock(write).catch(failed);
-      return Promise.resolve(browser ? failed() : write());
+    function commit() {
+      try {
+        if (writeLock) return writeLock.request(KEY, write).catch(failed);
+        if (fallbackLock) return fallbackLock(write).catch(failed);
+        return Promise.resolve(browser ? failed() : write());
+      }
+      catch (e) { return Promise.resolve(failed()); }
     }
-    catch (e) { return Promise.resolve(failed()); }
+    return recovering ? recovering.then(commit) : commit();
   }
   var nowFn = function () { return window.__MESAI_NOW ? window.__MESAI_NOW() : C.istanbulNow(); };
   var L = function () { return TX[S.ui.lang === 'en' ? 'en' : 'tr']; };
@@ -137,9 +165,19 @@
     var r = p.records[key];
     return r && r.missing && (r.d || r.e) && Math.abs(p.attendanceChoices[key]) !== r.at;
   }
+  // The portal can list the same person under a new id, or show no person list at first. Carry their own entries over.
+  function bareName(s) { return s.name.split(s.person).join('').replace(/^[\s\-–:]+|[\s\-–:]+$/g, ''); }
+  function samePerson(from, to) {
+    var a = S.ppl[from];   // names look like "1001 - Ad Soyad", so compare them without the id
+    if (!a || from === to.person || to.ids.indexOf(from) >= 0) return false;
+    return from === 'me' || to.person === 'me' ? to.ids.length === 1 : !!a.name && a.name === bareName(to);
+  }
   function merge(snap, now, observed) {
+    var last = S.lastPerson, moved = samePerson(last, snap) && S.ppl[last];
     st.person = snap.person; S.lastPerson = snap.person; st.name = snap.name; st.period = snap.period; st.paged = snap.paged;
     var p = P(), mk = snap.period;
+    if (moved) ['types', 'plan', 'ooo', 'ovr', 'pick'].forEach(function (k) { p[k] = JSON.parse(JSON.stringify(moved[k] || {})); });
+    if (snap.name) p.name = bareName(snap);
     new Set(Object.keys(snap.days).concat(Object.keys(snap.events), Object.keys(snap.absent))).forEach(function (key) {
       var d = snap.days[key], e = snap.events[key], old = p.records[key];
       if (!old && (p.days[key] || p.events[key])) {
@@ -481,12 +519,13 @@
   var dayKey = function (v, i) { return v.rows[i] && v.rows[i].key; };
   function rowStatus(r, v) {
     var t = L().st;
-    if (r.credit) return { s: (r.hol && r.type === 'tatil' ? holName(r.hol) : L().types[r.type].toLowerCase()) + ' · ' + fill(t.credit, { D: hrs(v.cfg.D * MIN) }), c: 'var(--ok)' };
+    if (r.credit) return { s: (r.hol && r.type === 'tatil' ? holName(r.hol) : L().types[r.type].toLocaleLowerCase(S.ui.lang)) + ' · ' + fill(t.credit, { D: hrs(v.cfg.D * MIN) }), c: 'var(--ok)' };
     if (v.pendingPeriod && r.past && r.office && pendingMonth(v, C.mkey(r.date))) return { s: L().waitMonth, c: 'var(--goldInk)' };
     if (r.half && !r.today) return { s: holName(r.hol) + ' · ½', c: 'var(--ok)' };
     if (r.flags.indexOf('open') >= 0) return { s: t.open, c: 'var(--bad)' };
     if (r.flags.indexOf('month') >= 0) return { s: t.month, c: 'var(--goldInk)' };
     if (r.flags.indexOf('absent') >= 0) return { s: t.absent, c: 'var(--bad)' };
+    if (!r.workday && r.actual > 0) return { s: t.offday, c: 'var(--faint)' };
     if (r.today && r.src === 'live' && v.thisWeek) return { s: '● ' + t.live + (r.manual ? ' · ' + t.typed : ''), c: 'var(--accInk)' };
     if (r.past || !v.thisWeek || r.src === 'portal') return { s: r.src === 'manual' ? t.manual : r.src === 'portal' ? t.portal : r.src === 'raw' ? t.raw : t.none, c: 'var(--faint)' };
     if (r.auto) return { s: t.auto, c: 'var(--goldInk)' };
@@ -536,8 +575,6 @@
     var en = S.ui.lang === 'en', t = L(), exit = plannedEnd(v, row);
     var start = row.start, target = v.cfg.D * MIN - row.half, goal = start + target;
     var amount = Math.max(0, exit - start), delta = Math.round((amount - target) / MIN) * MIN;
-    var coreEnd = row.date + Math.min(v.cfg.coreE, row.half ? 780 : 1440) * MIN;
-    var early = v.cfg.coreE > v.cfg.coreS && exit < coreEnd && (row.held || row.flags.includes('coreEarly') || row.flags.includes('coreUnknown'));
     return {
       row: row, source: source, related: related, exit: exit,
       label: row.today ? t.todayExit : (S.ui.theme === 'saydam' ? '' : t.daysL[row.dow] + ' · ') + t.sy.planned,
@@ -545,8 +582,7 @@
       goal: en ? hrs(target) + ' h by ' + clk(goal, row.date) : hrs(target) + ' saat tamamlanır · ' + clk(goal, row.date),
       detail: planDuration(amount) + (en ? ' planned' : ' planlandı') + (delta ? ' · ' + signedDuration(delta) : ''),
       delta: delta, target: target,
-      warning: [early && fill(t.teamEnd, { t: clk(coreEnd) }),
-        exit < row.end && !row.held && planRecordNote(row, en)].filter(Boolean).join(' · ')
+      warning: exit < row.end && planRecordNote(row, en) || ''
     };
   }
   function planLink(v, p, glassRow) {
@@ -701,6 +737,7 @@
     var eOf = function (d) { var e = null; r.chips.forEach(function (c) { if (c.d === d && c.e != null) e = c.e; }); return e; };
     var tgt = r.W ? fill(T.target, { W: hrs(r.W) }) : '';
     var k = r.kind, row = r.pv && r.day != null ? r.pv.rows[r.day] : null;
+    if (row && !r.coreHint && row.flags.some(function (f) { return f === 'coreEarly' || f === 'coreStart'; })) out.tags.push({ l: teamHint(v), k: 'gray' });
     if (v.pendingPeriod && (/^(remaining|reqLen|avg|check|arrivedCheck|avgDone|target)$/.test(k) ||
       k === 'done' && r.scope === 'week' || row && (k === 'leave' || k === 'earliest') && pendingMonth(v, C.mkey(row.date)))) {
       out.kicker = t.week; out.big = t.waitMonth; return out;
@@ -715,9 +752,7 @@
       out.detail = r.needsEntry ? T.dayGoalMissing : fill(r.planned ? T.dayGoalPlan : T.arr, { s: rec(r.start), t: rec(r.start) });
       if (!v.pendingPeriod && r.weeklyEnd != null) out.detail += ' · ' + fill(T.dayGoalWeek, { t: dS(dayOf(r.weeklyEnd)) + ' ' + clk(r.weeklyEnd) });
       else if (!r.needsEntry) out.detail += ' · ' + weekLbl(v);
-      if (r.coreEnd != null) out.tags.push({ l: fill(T.dayGoalCore, { t: clk(r.coreEnd) }), k: 'gold' });
-      if (r.coreUnknown) out.tags.push({ l: T.dayGoalUnknown, k: 'bad' });
-      if (r.coreLate) out.tags.push({ l: t.flags.coreLate, k: 'bad' });
+      if (r.coreEnd != null && (r.milestone == null || r.milestone < r.coreEnd)) out.tags.push({ l: teamHint(v), k: 'gray' });
       return out;
     }
     if (k === 'confirmOOO') {
@@ -731,20 +766,19 @@
       out.kicker = k === 'earliest' ? t.earliest + ' · ' + dN(r.day) : fill(given ? T.leaveKs : T.leaveK, { d: dN(r.day), s: clk(r.start) });
       out.big = clk(r.end, row ? row.date : null);
       var hit = r.pv && r.pv.hit;
-      out.detail = (r.held ? fill(T.held, { t: clk(r.end) }) + (hit && hit.t != null ? ' · ' + fill(T.weekAt, { t: dS(hitDow(hit)) + ' ' + clk(hit.t) }) : '') : fill(T.span, { s: clk(r.start), e: clk(r.end), x: dur(r.plan, true) })) + ' · ' + tgt;
+      out.detail = fill(T.span, { s: clk(r.start), e: clk(r.end), x: dur(r.plan, true) }) + ' · ' + tgt;
       if (row && row.today && !given && st.v && st.v.milestone) out.tags.push({ l: fill(t.dayAlso, { D: hrs(cfgD()), t: clk(st.v.milestone) }), k: 'ok' });
       if (r.late) out.tags.unshift({ l: T.late, k: 'bad' });
       if (!v.pendingPeriod && r.pv && r.pv.shortfall) out.tags.unshift({ l: fill(t.shortfall, { x: dur(r.pv.shortfall, true) }), k: 'bad' });
     } else if (k === 'left') { out.kicker = fill(T.leaveK, { d: dN(r.day) }); out.big = rec(r.t); out.detail = fill(T.left, { t: rec(r.t) }); }
-    else if (k === 'credit') { out.kicker = dN(r.day); out.big = t.types[r.type]; out.detail = fill(T.credit, { d: dN(r.day), type: t.types[r.type].toLowerCase() }); }
+    else if (k === 'credit') { out.kicker = dN(r.day); out.big = t.types[r.type]; out.detail = fill(T.credit, { d: dN(r.day), type: t.types[r.type].toLocaleLowerCase(S.ui.lang) }); }
     else if (k === 'arrive') {
       out.kicker = fill(T.arriveK, { d: dN(r.day), e: mm(r.e) });
-      out.big = r.capped ? fill(T.arriveCap, { s: hhmm(r.s) }) : fill(T.arriveB, { s: hhmm(r.s) });
-      out.detail = (r.capped ? fill(T.arriveCapD, { s: mm(r.latest), x: dur(r.extra * MIN) }) : fill(T.span, { s: hhmm(r.s), e: mm(r.e), x: dur(r.need * MIN) })) + ' · ' + tgt;
+      out.big = fill(T.arriveB, { s: hhmm(r.s) });
+      out.detail = fill(T.span, { s: hhmm(r.s), e: mm(r.e), x: dur(r.need * MIN) }) + ' · ' + tgt;
       if (r.early) out.tags.unshift({ l: T.early, k: 'bad' });
     } else if (k === 'check' || k === 'arrivedCheck') {
-      if (r.before && !r.coreHint) { out.kicker = fill(T.coreNo, { t: mm(v.cfg.coreE) }); out.big = T.no; out.detail = T.coreNoD; }
-      else {
+      {
         out.kicker = dN(r.day) + (row && row.end ? ' · ' + clk(row.start) + ' → ' + clk(row.end) : '');
         out.big = r.ok ? T.yes : T.no;
         out.detail = (r.ok ? fill(T.okD, { x: dur(r.margin) }) : fill(T.noD, { x: dur(-r.margin, true) })) + ' · ' + T.othersD + ' · ' + tgt;
@@ -794,7 +828,6 @@
     if (!a || !a.intent) {
       out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = v.thisWeek ? weekLbl(v) : weeklyValue(v, hm(v.done));
       var ab = v.absorber;
-      if (ab && ab.held) out.tags.push({ l: t.earliest + ' ' + clk(ab.end), k: 'gold' });
       if (showBank(v)) out.tags.push({ l: bankLabel(v), k: v.bank > 0 ? 'ok' : 'gold' });
       if (v.ooo) out.tags.push({ l: 'OOO ' + hm(v.ooo), k: 'gray' });
       out.detail = v.thisWeek && v.bank > 0 && !v.periods ? t.bankNote : '';
@@ -806,17 +839,17 @@
     if (it.kind === 'when') {
       var ab2 = v.absorber;
       if (row && row.end && !row.credit && (v.pendingPeriod ? !pendingMonth(v, C.mkey(row.date)) : ab2 && row.key !== ab2.key)) { out.kicker = fill(A2.whenDay, { d: dN }); out.big = clk(row.end); out.detail = row.planned ? '' : hm(row.plan, true); }
-      else { out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = weekLbl(v); if (ab2 && ab2.held) out.tags.push({ l: t.earliest + ' ' + clk(ab2.end), k: 'gold' }); }
+      else { out.kicker = fill(A2.when, { W: hrs(v.W) }); out.big = weekLbl(v); }
       if (showBank(v)) out.tags.push({ l: bankLabel(v), k: v.bank > 0 ? 'ok' : 'gold' });
     } else if (it.kind === 'remaining') { out.kicker = A2.remaining; out.big = v.pendingPeriod ? t.waitMonth : weeklyValue(v, dur(v.remaining, true)); out.detail = v.pendingPeriod ? '' : weeklyValue(v, hm(v.done)) + ' / ' + hrs(v.W) + ' ' + t.h; }
     else if (it.kind === 'reset') { out.kicker = A2.reset; out.big = leaveOf(pv); }
-    else if (it.kind === 'plan' || it.kind === 'arrive' || it.kind === 'length') { out.kicker = dN; out.big = clk(row.start) + ' → ' + clk(row.end, row.date); out.detail = hm(row.plan, true) + (row.flags.indexOf('coreStart') >= 0 ? ' · ' + t.flags.coreStart : row.held ? ' · ' + fill(t.held, { t: mm(v.cfg.coreE) }) : ''); }
+    else if (it.kind === 'plan' || it.kind === 'arrive' || it.kind === 'length') { out.kicker = dN; out.big = clk(row.start) + ' → ' + clk(row.end, row.date); out.detail = hm(row.plan, true) + (row.flags.indexOf('coreStart') >= 0 ? ' · ' + t.flags.coreStart : ''); }
     else if (it.kind === 'type') { out.kicker = fill(A2.izin, { d: dN, type: t.types[it.type], D: D }); out.big = leaveOf(pv); }
-    else if (it.kind === 'ooo') { out.kicker = fill(A2.ooo, { W: hrs(pv.W) }); out.big = leaveOf(pv); if (it.s == null) out.tags.push({ l: t.flags.coreUnknown, k: 'gray' }); }
+    else if (it.kind === 'ooo') { out.kicker = fill(A2.ooo, { W: hrs(pv.W) }); out.big = leaveOf(pv);  }
     else if (it.kind === 'leaveAt' || it.kind === 'leaveNow') {
       var ab3 = a.absorbKey && pv.rows.filter(function (r) { return r.key === a.absorbKey; })[0];
-      if (it.kind === 'leaveNow') { out.kicker = row.held ? fill(A2.now, { t: clk(row.end) }) : t.leaveNow; out.big = row.held ? t.earliest + ' ' + clk(row.end) : fill(A2.nowOk, { x: dur(row.plan) }); }
-      else { out.kicker = fill(A2.leaveFor, { d: dN, t: mm(it.e) }); out.big = row.held ? t.earliest + ' ' + clk(row.end) : (ab3 && ab3.end ? t.days[ab3.dow] + ' ' + clk(ab3.end, ab3.date) : weekLbl(pv)); }
+      if (it.kind === 'leaveNow') { out.kicker = t.leaveNow; out.big = fill(A2.nowOk, { x: dur(row.plan) }); }
+      else { out.kicker = fill(A2.leaveFor, { d: dN, t: mm(it.e) }); out.big = ab3 && ab3.end ? t.days[ab3.dow] + ' ' + clk(ab3.end, ab3.date) : weekLbl(pv); }
       if (ab3 && ab3.end) out.detail = fill(t.revStay, { d: t.daysL[ab3.dow], t: clk(ab3.end, ab3.date) });
     }
     if (pv.shortfall && a.store) out.tags.push({ l: fill(t.shortfall, { x: dur(pv.shortfall, true) }), k: 'bad' });
@@ -982,7 +1015,7 @@
     out.push('<span class="sp"></span>');
     if (st.undo) out.push('<button class="btn" data-a="undo" aria-keyshortcuts="Meta+Z Control+Z">' + ic('undo', 14) + t.undo + '</button>');
     if (v.thisWeek) out.push('<button class="btn' + (st.rev ? ' pri' : '') + '" data-a="rev">' + ic('rev', 14) + t.reverse + '</button>');
-    if (v.thisWeek) out.push('<button class="btn" data-a="wreset" title="' + t.resetWeek + '">' + ic('undo', 14) + t.resetWeek + '</button>');
+    if (hasPlan(v)) out.push('<button class="btn" data-a="wreset" title="' + t.resetWeek + '">' + ic('undo', 14) + t.resetWeek + '</button>');
     return '<div class="strip">' + out.join('') + '</div>';
   }
   var savedCache = { k: '', v: [] };
@@ -1043,10 +1076,10 @@
   function forecastText(v) {
     var t = L(), ab = v.absorber;
     if (v.pendingPeriod) return { big: t.waitMonth, sub: '' };
-    if (v.goal && v.goal.week && v.today.end != null) { var la = Math.max(v.today.end, v.goal.t); return { big: (dayOf(la) !== v.today.dow ? t.days[dayOf(la)] + ' ' : '') + clk(la), sub: v.today.held ? t.leaveHeld : '' }; }
+    if (v.goal && v.goal.week && v.today.end != null) { var la = Math.max(v.today.end, v.goal.t); return { big: (dayOf(la) !== v.today.dow ? t.days[dayOf(la)] + ' ' : '') + clk(la), sub: '' }; }
     if (v.shortfall) return { big: fill(t.shortfall, { x: dur(v.shortfall, true) }), sub: '' };
     if (v.hit && v.hit.t != null) {
-      var sub = ab && ab.held ? t.earliest + ' ' + clk(ab.end) + ' · ' + t.core.toLowerCase() : (v.bank > 0 ? '+' + hm(v.bank) + ' ' + t.bank.toLowerCase() + ' · ' + t.bankNote : '');
+      var sub = v.bank > 0 ? '+' + hm(v.bank) + ' ' + t.bank.toLowerCase() + ' · ' + t.bankNote : '';
       if (v.ooo) sub = fill(t.sc.tgtF, { W: hrs(v.W), B: hrs(v.cfg.W * MIN), x: hm(v.ooo) }) + (sub ? ' · ' + sub : '');
       return { big: t.days[hitDow(v.hit)] + ' ' + clk(v.hit.t), sub: sub };
     }
@@ -1118,7 +1151,7 @@
       var changed = pv && changedDay(v, pv, i);
       if (changed) cls += ' xpl';
       if (r.ooo) top = 'OOO ' + hm(r.ooo.m * MIN);
-      var vtxt = r.credit ? t.types[r.type].toLowerCase() + ' ' + hm(r.credit) : (r.past || !w.thisWeek ? hm(r.count) : r.today ? hm(r.actual) + ' / ' + hm(r.plan || 0, true) : hm(r.plan || 0, true));
+      var vtxt = r.credit ? t.types[r.type].toLocaleLowerCase(S.ui.lang) + ' ' + hm(r.credit) : (r.past || !w.thisWeek ? hm(r.count) : r.today ? hm(r.actual) + ' / ' + hm(r.plan || 0, true) : hm(r.plan || 0, true));
       cols += '<div class="cl' + (st.sel === i ? ' sel' : '') + '" data-a="sel" data-v="' + i + '" role="button" tabindex="0" aria-label="' + t.daysL[i] + '">' +
         (top ? '<span class="pill gold" style="position:absolute;left:50%;transform:translateX(-50%);bottom:' + (h + 6) + 'px;font-size:11px;padding:2px 7px">' + top + '</span>' : '') +
         '<span class="' + cls + '" style="height:' + h + 'px">' + (fillH ? '<i class="cf" style="height:' + fillH + 'px"></i>' : '') + (gold ? '<i class="cgd" style="bottom:' + ty + 'px;height:' + gold + 'px"></i>' : '') + '</span></div>';
@@ -1155,22 +1188,22 @@
     return h ? ' <span class="ahint">' + esc(h) + '</span>' : '';
   }
   // The day's notes (credit, core hours, warnings) and the ARGE/raw mismatch row; shared by the editor and Saydam.
+  function teamHint(v) { return fill(L().sc.coreHint, { s: mm(v.cfg.coreS), e: mm(v.cfg.coreE) }); }
+  function hasPlan(v) { return v.thisWeek && v.rows.some(function (r) { return v.p.plan[r.key]; }); }
   function edNotes(v, r, i) {
     var t = L();
     var notes = [], ncls = '';
     if (r.credit) notes.push(fill(t.credit9, { D: hrs(v.cfg.D * MIN) }));
-    if (r.held) { notes.push(fill(t.teamEnd, { t: mm(Math.min(v.cfg.coreE, r.half ? 780 : 1440)) })); ncls = 'warn'; }
-    if (r.auto && !r.held) notes.push(fill(t.autoNote, { W: hrs(v.W) }));
+    if (r.auto && v.remaining > 0) notes.push(fill(t.autoNote, { W: hrs(v.W) }));
     r.flags.forEach(function (f) {
       if (!t.flags[f] || (f === 'open' && r.flags.indexOf('overnight') >= 0)) return;
-      if (/^core/.test(f)) {
-        if (f !== 'coreEarly' || !r.planned) notes.push(t.flags[f]);
-        if (ncls !== 'bad') ncls = 'warn';
-      } else {
-        notes.push(t.flags[f]);
-        if (/core|open|absent|noentry|overnight/.test(f)) ncls = 'bad';
-      }
+      if (/^core/.test(f)) return;
+      notes.push(t.flags[f]);
+      if (/open|absent|noentry|overnight/.test(f)) ncls = 'bad';
     });
+    var typed = !r.past && r.office && v.p.plan[r.key];
+    if (typed && typed.e >= 1440 && r.end != null) { notes.push(fill(t.nextDay, { t: mm(typed.e % 1440), d: dur(r.end - (r.first != null ? r.first : r.start), true) })); ncls = 'warn'; }
+    if (!r.past && r.flags.some(function (f) { return f === 'coreEarly' || f === 'coreStart'; })) notes.push(teamHint(v));
     if (v.thisWeek && r.today && r.office && !r.credit && (r.manual || (r.first == null && v.now > r.date + v.cfg.start * MIN))) notes.push(t.lag);
     var mm2 = r.mismatch, mrow = '';
     if (mm2) {
@@ -1264,14 +1297,14 @@
     var t = L(), c = S.cfg;
 
     var looks = [['auto', t.autoLook], ['light', t.light], ['dark', t.dark]].map(function (x) { return '<button data-a="look" data-v="' + x[0] + '" class="' + (S.ui.look === x[0] ? 'on' : '') + '">' + x[1] + '</button>'; }).join('');
-    var cores = [['10:00', '16:00'], ['10:00', '15:00'], ['09:00', '16:00']].map(function (x) { var on = c.coreS === x[0] && c.coreE === x[1]; return '<button class="wchip" data-a="core" data-s="' + x[0] + '" data-e="' + x[1] + '" style="' + (on ? 'background:var(--acc);color:var(--card)' : '') + '">' + (+x[0].slice(0, 2)) + '–' + (+x[1].slice(0, 2)) + '</button>'; }).join('');
+    var cores = [['10:00', '16:00'], ['10:00', '15:00'], ['09:00', '16:00']].map(function (x) { var on = c.coreS === x[0] && c.coreE === x[1]; return '<button class="wchip" data-a="core" data-s="' + x[0] + '" data-e="' + x[1] + '" style="' + (on ? 'background:var(--acc);color:' + (S.ui.theme === 'saydam' ? '#fff' : 'var(--card)') : '') + '" aria-pressed="' + on + '">' + (+x[0].slice(0, 2)) + '–' + (+x[1].slice(0, 2)) + '</button>'; }).join('');
     return '<div class="set">' + panelHead(t.settings,'settings') +
       '<label class="fl">' + t.weekly + ' (' + t.h + ')<input data-c="W" type="number" min="1" max="100" step="0.5" value="' + c.W + '"></label>' +
       '<label class="fl">' + t.daily + ' (' + t.h + ')<input data-c="D" type="number" min="0.5" max="16" step="0.25" value="' + c.D + '"></label>' +
       '<label class="fl">' + t.defStart + '<input data-c="start" value="' + esc(c.start) + '" maxlength="5"></label>' + habitSettings() +
       '<label class="fl" title="' + t.capOff + '">' + t.cap + ' (' + t.capOff + ')<input data-c="cap" type="number" min="0" max="24" step="0.5" value="' + c.cap + '"></label>' +
-      '<label class="fl">' + (S.ui.lang === 'en' ? 'Core start' : 'Zorunlu · başlangıç') + '<input data-c="coreS" value="' + esc(c.coreS) + '" maxlength="5"></label>' +
-      '<label class="fl">' + (S.ui.lang === 'en' ? 'Core end' : 'Zorunlu · bitiş') + '<input data-c="coreE" value="' + esc(c.coreE) + '" maxlength="5"></label>' +
+      '<label class="fl">' + (S.ui.lang === 'en' ? 'Team hours · start' : 'Takım saati · başlangıç') + '<input data-c="coreS" value="' + esc(c.coreS) + '" maxlength="5"></label>' +
+      '<label class="fl">' + (S.ui.lang === 'en' ? 'Team hours · end' : 'Takım saati · bitiş') + '<input data-c="coreE" value="' + esc(c.coreE) + '" maxlength="5"></label>' +
       '<div class="fl" style="grid-column:span 2">&nbsp;<span style="display:flex;gap:6px">' + cores + '</span></div>' +
       '<div class="full"><span class="k">' + t.workdays + '</span><span class="days7">' + t.days.map(function (d, i) { var on = c.days.indexOf(i) >= 0; return '<button data-a="wday" data-v="' + i + '" aria-pressed="' + on + '" class="' + (on ? 'on' : '') + '">' + d + '</button>'; }).join('') + '</span>' +
       '</div>' +
@@ -1344,11 +1377,12 @@
         var label = t.in + (start < r.date ? (en ? ' · previous day' : ' · önceki gün') : '');
         output = reverseReadout(label, clk(start));
         notes.push(hrs(goal.D) + (en ? ' h of work' : ' saat çalışma'));
-        if (goal.coreEnd && end < goal.coreEnd) notes.push((en ? 'Core hours until ' : 'Zorunlu saat sonu ') + clk(goal.coreEnd));
+        var teamGap = goal.coreEnd && end < goal.coreEnd;
         if (v.cfg.coreE > v.cfg.coreS && start > r.date + v.cfg.coreS * MIN) {
           var o = r.ooo;
-          if (!o || o.s == null || o.s > v.cfg.coreS || r.date + (o.s + o.m) * MIN < start) notes.push(t.flags[o && o.s == null ? 'coreUnknown' : 'coreStart']);
+          if (!o || o.s == null || o.s > v.cfg.coreS || r.date + (o.s + o.m) * MIN < start) teamGap = true;
         }
+        if (teamGap) notes.push(teamHint(v));
       }
     } else if (available.length > 1 && !arrival) {
       fields = controls(en ? 'Leave on' : 'Çıkacağın gün', day('rd', rv.day)) + controls(t.out, time('rt')) +
@@ -1522,7 +1556,7 @@
     var foot = '<div class="sy-foot"><div class="ft">' + (v.thisWeek ? t.thisWeek : t.week) + '</div><div class="fn">' + weeklyValue(v, hm(v.done)) + ' <small>/ ' + hrs(v.W) + ' ' + t.h + '</small></div>' +
       '<div class="sy-meter" role="progressbar" aria-label="' + esc(t.week) + '" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"><u style="width:' + pct + '%"></u><u class="g" style="left:' + pct + '%;width:' + ppct + '%"></u></div>' +
       '<div class="fe">' + t.remaining + ' <b>' + weeklyValue(v, dur(v.remaining, true)) + '</b>' + (f ? '<br>' + fcLbl(v) + ' <b' + (v.shortfall ? ' class="warnc"' : '') + '>' + esc(f.big) + '</b>' + (!v.periods && v.bank > 0 ? '<br><span class="fsub">' + esc(bankLabel(v)) + '</span>' : '') : '') + '</div>' +
-      '<div class="fe">' + t.target + ' ' + hrs(v.cfg.W * MIN) + (v.ooo ? ' + OOO ' + hm(v.ooo) + ' = ' + hrs(v.W) : '') + ' ' + t.h + ' · <button class="lnk" data-a="set">' + t.core + ' ' + mm(v.cfg.coreS) + '–' + mm(v.cfg.coreE) + '</button></div>' + (v.thisWeek ? '<div class="fe"><button class="lnk" data-a="wreset">' + syIc('reset') + t.resetWeek + '</button></div>' : '') + releaseLink() + '</div>';
+      '<div class="fe">' + t.target + ' ' + hrs(v.cfg.W * MIN) + (v.ooo ? ' + OOO ' + hm(v.ooo) + ' = ' + hrs(v.W) : '') + ' ' + t.h + '<br><button class="lnk" data-a="set">' + t.core + ' ' + mm(v.cfg.coreS) + '–' + mm(v.cfg.coreE) + '</button></div>' + (hasPlan(v) ? '<div class="fe"><button class="lnk" data-a="wreset">' + syIc('reset') + t.resetWeek + '</button></div>' : '') + releaseLink() + '</div>';
     var wk = syWeekLabel(w), lt = y.lights, cmp = tierOf() === 'compact';
     return '<aside class="sy-sb"><div class="sy-top" data-drag><div class="lights"><button class="lc" data-a="close" aria-label="' + esc(t.closeMesai) + '" title="' + esc(lt.close) + '"></button><button class="lm" data-a="min" aria-label="' + esc(lt.min) + '" title="' + esc(lt.min) + '"></button><button class="lx" data-a="' + (cmp ? 'cmpx' : 'cmp') + '" aria-label="' + esc(cmp ? t.expand : lt.cmp) + '" title="' + esc(cmp ? t.expand : lt.cmp) + ' (Alt+K)"></button></div>' +
       '<div class="wnav"><h2><span class="dot' + (liveOf(v) ? ' on' : '') + '"></span>Mesai</h2><div class="cap"><button data-a="prev" aria-label="' + y.prev + '" title="' + y.prev + '">' + syIc('l') + '</button><button data-a="next" aria-label="' + y.next + '" title="' + y.next + '"' + (st.off >= 0 ? ' disabled' : '') + '>' + syIc('r') + '</button></div></div>' +
@@ -1600,7 +1634,7 @@
       k = y.planned; big = r.end != null ? clk(r.end, r.date) : '—';
       if (r.start != null && r.end != null) chips.push([clk(r.start) + ' – ' + clk(r.end, r.date) + ' · ' + hm(r.plan || 0, true), '']);
       fc();
-    } else { k = y.offDay; big = '—'; }
+    } else { k = y.offDay; big = r.actual ? hm(r.actual) : '—'; }
     return '<div class="sy-k">' + esc(k) + '</div><div class="sy-big">' + esc(big) + '</div>' +
       (chips.length ? '<div class="sy-chips">' + chips.map(function (c) { return '<span class="chip ' + c[1] + '">' + esc(c[0]) + '</span>'; }).join('') + '</div>' : '') + extra;
   }
@@ -1780,7 +1814,7 @@
     var compact = tierOf() === 'compact', noteBox = notes ? '<div class="sy-notes" role="status">' + notes + '</div>' : '';
     var pops = (st.themes ? themePanel() : '') + (st.set ? settings() : '') + (st.view === 'history' ? savedHistoryPanel() : '') + revPanel(v) + impPanel() +
       (S.ui.ask ? '<section class="sy-askpop" aria-label="' + esc(t.ask) + '">' + panelHead(t.ask, 'question') + askRow(v, false) + '<div class="askp">' + answerPanel(v) + suggestions() + '</div></section>' : '');
-    return '<div class="sy' + (kum ? ' kum' : '') + '">' + sySide(v, w) + '<section class="sy-dt">' + tb + (compact ? '<div class="sy-mini"><span>' + t.remaining + ' <b>' + weeklyValue(v, dur(v.remaining, true)) + '</b></span><span>' + weeklyValue(v, hm(v.done)) + ' / ' + hrs(v.W) + ' ' + t.h + '</span><button class="ibtn" data-a="wreset" aria-label="' + esc(t.resetWeek) + '" title="' + esc(t.resetWeek) + '">' + syIc('reset') + '</button>' + releaseLink() + '</div>' : '') + '<div class="sy-content">' + title + notices(v) + attendanceReview(v) + (kum ? syKum(v, w, r) : syHero(v, r) + syLine(v, r)) + (compact ? noteBox : '') + '</div>' +
+    return '<div class="sy' + (kum ? ' kum' : '') + '">' + sySide(v, w) + '<section class="sy-dt">' + tb + (compact ? '<div class="sy-mini"><span>' + t.remaining + ' <b>' + weeklyValue(v, dur(v.remaining, true)) + '</b></span><span>' + weeklyValue(v, hm(v.done)) + ' / ' + hrs(v.W) + ' ' + t.h + '</span>' + (hasPlan(v) ? '<button class="ibtn" data-a="wreset" aria-label="' + esc(t.resetWeek) + '" title="' + esc(t.resetWeek) + '">' + syIc('reset') + '</button>' : '') + releaseLink() + '</div>' : '') + '<div class="sy-content">' + title + notices(v) + attendanceReview(v) + (kum ? syKum(v, w, r) : syHero(v, r) + syLine(v, r)) + (compact ? noteBox : '') + '</div>' +
       '<div class="sy-low">' + (compact ? '' : noteBox) + planLink(v, planning(v), r) + '<div class="sy-row">' + syBar(v, r) +
       '<button class="sy-ask sy-gl' + (S.ui.ask ? ' on' : '') + '" data-a="askOpen" aria-expanded="' + !!S.ui.ask + '" aria-label="' + t.ask + '" title="' + t.ask + ' (Alt+M)">' + syIc('search') + '</button></div></div>' + pops + '</section></div>';
   }
@@ -2119,7 +2153,7 @@
     if (a === 'next') { if (st.off < 0) st.off++; st.view = 'week'; st.sel = null; tick(true); return; }
     if (a === 'thisweek') { st.off = 0; st.view = 'week'; st.sel = null; tick(true); return; }
     if (a === 'goweek') { st.off = +v; st.view = 'week'; st.sel = 0; st.ask = null; tick(true); return; }
-    if (a === 'hist') {st.themes=false;st.set=false;S.ui.ask=false;st.rev=null;st.view = st.view === 'history' ? 'week' : 'history'; render(now, true); return; }
+    if (a === 'hist') {st.themes=false;st.set=false;S.ui.ask=false;st.rev=null;st.view = st.view === 'history' ? 'week' : 'history'; render(now, true); var hc = root.querySelector('.hist .panel-close'); if (hc) hc.focus(); return; }
     if (a === 'planJump') {
       var from = +b.dataset.from, link = st.planChange;
       if (!link || link.day !== from || link.person !== st.person || link.week !== st.v.ws) {
@@ -2169,7 +2203,7 @@
       var vv = st.v, flex = vv.rows.filter(function (r) { return !r.past && r.office; });
       var last = flex.length ? flex[flex.length - 1].dow : 4, other = flex.filter(function (r) { return r.dow !== last; });
       st.rev = { mode: other.length ? 'out' : 'in', day: last, t: '17:00', from: other.length ? other[other.length - 1].dow : last, day2: flex.length ? flex[Math.min(1, flex.length - 1)].dow : 4, t2: '17:00' };
-      render(now, true); return;
+      render(now, true); var rc = root.querySelector('.revp .panel-close'); if (rc) rc.focus(); return;
     }
     if (a === 'revMode') {
       if (st.rev) { st.rev.mode = v; render(now, true); }
@@ -2190,7 +2224,7 @@
     if (a === 'habitOff') { S.ui.habits = false; save(); render(now, true); toast(t.habitOffT); return; }
     if (a === 'habitTips') { S.ui.habits = v === '1'; save(); render(now, true); return; }
     if (a === 'habitDef') { var hh = habitsNow(st.v); if (hh && hh.start != null) { S.cfg.start = mm(hh.start); save(); render(now, true); } return; }
-    if (a === 'wreset') { var vw = st.v; mut(function (p) { vw.rows.forEach(function (r) { delete p.plan[r.key]; delete p.types[r.key]; delete p.ooo[r.key]; delete p.ovr[r.key]; }); }); toast(t.resetWeek); return; }
+    if (a === 'wreset') { var vw = st.v; mut(function (p) { vw.rows.forEach(function (r) { delete p.plan[r.key]; }); }); toast(t.resetWeek); return; }
     if (a === 'core') { S.cfg.coreS = b.dataset.s; S.cfg.coreE = b.dataset.e; save(); render(now, true); return; }
     if (a === 'wday') { var d = +v, ds = S.cfg.days.slice(), ix = ds.indexOf(d); if (ix >= 0) { if (ds.length > 1) ds.splice(ix, 1); } else ds.push(d); S.cfg.days = ds.sort(); save(); render(now, true); return; }
     if (a === 'backup') { var blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' }), url = URL.createObjectURL(blob), ln = document.createElement('a'); ln.href = url; ln.download = 'mesai-yedek-' + C.dkey(now) + '.json'; document.body.appendChild(ln); ln.click(); ln.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000); return; }
@@ -2360,12 +2394,14 @@
   });
   obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'disabled'], characterData: true });
   function onStorage(e){
+    if(!closed&&(e.key===null||e.key===KEY&&e.newValue===null)){save(false);return;}   // another portal tab cleared storage
     if(e.key!==KEY||!e.newValue||closed)return;
     try{var before=historyState();S=persistence.refresh(S);syncHistory(false);var after=historyState();if(st.ask&&st.ask.leaveDate==null&&JSON.stringify([before.cfg,before.edits])!==JSON.stringify([after.cfg,after.edits]))st.ask=null;st.sig='';render(nowFn(),true);}catch(error){st.storageError=true;render(nowFn(),true);}
   }
   window.addEventListener('storage',onStorage);
   document.addEventListener('input', onPortalChoice, true);
   document.addEventListener('change', onPortalChoice, true);
+  recoverWiped();
   var timer = setInterval(tick, 1000);
   var mq = window.matchMedia && matchMedia('(prefers-color-scheme: dark)'), onMq = function () { if (S.ui.look === 'auto') render(nowFn(), true); };
   if (mq && mq.addEventListener) mq.addEventListener('change', onMq);

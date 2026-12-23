@@ -4,6 +4,17 @@ ARGE Portal çalışma saatlerini hesapla ve haftanı planla. / Calculate work h
 
 **Version:** [version.json](version.json) · Tarayıcı yer işareti aracı. Önizleme örnek veri kullanır; gerçek portal hesabı gerektirmez.
 
+## 3.6.11
+
+- ARGE Portal tarayıcı kayıtlarını silse bile izinlerin, planların ve ayarların geri gelir. Mesai aynı tarayıcıda ikinci bir kopya tutar.
+- “Planı sıfırla” artık izin ve OOO kayıtlarını silmez; yalnızca planladığın saatleri sıfırlar.
+- Portal seni yeni bir kimlik numarasıyla gösterirse izinlerin ve planların seninle gelir.
+- Çıkışı ertesi güne taşan bir saat yazarsan Mesai kontrol etmeni ister.
+- Saydam’da Ayarlar, büyük gün görünümü ve küçük pencereler daha okunaklı.
+- 2027 Jotform tatilleri eklendi: 12 Mart, 20–21 Mayıs ve 28 Ekim idari izin. Şirket takvimini içe aktarırken yalnızca TR tatilleri alınır.
+- Hafta sonu çalışması görünür ama hedefe sayılmaz. Cumartesi iş günüyse Ayarlar’dan ekleyebilirsin.
+- Takım saatleri artık yalnızca bir hatırlatma; çıkış saatini değiştirmez ve uyarı rengi kullanmaz.
+
 ## 3.6.10
 
 - İki aya yayılan haftalarda Mesai önce bu tarayıcıda doğrulanmış ARGE kayıtlarını kullanır. Eksik ayı bir kez okumayı dener ve seçili aya döner. Doğrulanamayan ay beklemede görünür.
@@ -114,7 +125,7 @@ Use the main **Mesai** button if you want to switch between appearances inside t
 
 The optional single-theme button and Copy stay disabled until the chosen code has loaded and passed version/size checks. A failed load clears the link rather than keeping a previously selected theme. The main button already contains the full build. Selecting a preview theme fetches its bundle and puts its full code in that separate bookmark; the bookmark itself does not need a remote script loader.
 
-[User guide, Turkish and English](docs/GETTING_STARTED.md) covers the daily milestone versus weekly forecast, day editing, OOO, leave/holidays, core hours, Ask, Reverse, window controls, backup and updates.
+[User guide, Turkish and English](docs/GETTING_STARTED.md) covers the daily milestone versus weekly forecast, day editing, OOO, leave/holidays, team hours, Ask, Reverse, window controls, backup and updates.
 
 ## 3.4.1 — Smaller bookmarks and clearer answers
 

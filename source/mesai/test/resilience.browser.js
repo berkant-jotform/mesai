@@ -118,6 +118,42 @@ module.exports=async function({test,page,click,ready,until,H,sh,seedFor,DB,NOV3,
   await test('Reliability: full and single-theme bookmarks share plans without resetting full-package theme',async()=>{
     const p=await open({seed:seedFor({plan:{'2026-11-04':{e:1170}}},{theme:'knight'})});try{const q=await page(NOV3,{ctx:p.ctx});await q.evaluate(()=>portal.open());await q.evaluate(fs.readFileSync(path.join(__dirname,'../../../bookmarks/saydam.js'),'utf8'));await ready(q);await settings(q);await set(q,'D','10');await until(p,async()=>(await state(p)).cfg.D===10);assert.equal((await state(p)).ui.theme,'knight');assert.equal((await state(q)).ui.theme,'saydam');assert.equal((await state(q)).ppl['1001'].plan['2026-11-04'].e,1170);await p.reload();await p.evaluate(db=>{portal.setDB(db);portal.setDelay(30);portal.open();},DB);await click(p);await ready(p);assert.equal((await state(p)).ui.theme,'knight');assert.equal((await state(p)).ppl['1001'].plan['2026-11-04'].e,1170);}finally{await p.ctx.close();}
   });
+  await test('Reliability: the portal clearing localStorage does not lose leave or settings', async () => {
+    const p = await open();
+    await p.locator(H + '[data-a="sel"][data-v="4"]').first().click();
+    await p.locator(H + '[data-a="type"][data-v="izin"]').click();
+    await until(p, async () => (await durable(p)).ppl['1001'].types?.['2026-11-06'] === 'izin'); await p.waitForTimeout(300);
+    const q = await page(NOV3, { ctx: p.ctx, fresh: true });   // no seed: what a new visit after the wipe sees
+    await p.close(); await q.evaluate(() => localStorage.clear());
+    await q.evaluate(() => portal.open()); await click(q); await ready(q);
+    await until(q, async () => (await state(q)).ppl['1001'].types['2026-11-06'] === 'izin', 4000, 'leave restored');
+    assert.equal((await state(q)).ppl['1001'].plan['2026-11-04'].e, 1170);
+    assert.match(await sh(q, '.toast'), /yedekten geri geldi/);
+    await q.ctx.close();
+  });
+  await test('Reliability: leave follows the same person to a new portal id, never to a colleague', async () => {
+    const visit = async (ctx, id, name) => {
+      const q = await page(NOV3, { ctx, fresh: true });
+      await q.evaluate(([db, id, name]) => { portal.setDB({ [id]: db['1001'] }); portal.open({ persons: [[id, name]] }); }, [DB, id, name]);
+      await click(q); await ready(q); return q;
+    };
+    for (const [id, name, want] of [['77aa', 'Berkant Gül', 'izin'], ['2002', 'Başka Kişi', undefined]]) {
+      const seed = await page(NOV3, { fresh: true }), p = await visit(seed.ctx, '1001', 'Berkant Gül');
+      await p.locator(H + '[data-a="sel"][data-v="4"]').first().click();
+      await p.locator(H + '[data-a="type"][data-v="izin"]').click();
+      await until(p, async () => (await durable(p)).ppl['1001'].types?.['2026-11-06'] === 'izin'); await p.close();
+      const q = await visit(seed.ctx, id, name);
+      assert.equal((await state(q)).ppl[id].types['2026-11-06'], want, name);
+      await seed.ctx.close();
+    }
+  });
+  await test('Overnight exit typed by hand asks for a check',async()=>{
+    const p=await open();await p.evaluate(()=>{window.__mesai.state().S.ui.theme='saydam';window.__mesai.poke();});
+    await p.click(H+'.sy-day[data-v="2"]');await p.fill(H+'.sy-bar [data-e="e"]','07:00');await p.press(H+'.sy-bar [data-e="e"]','Enter');
+    await until(p,async()=>/ertesi gün 07:00/.test(await sh(p,'.sy-notes .warn')||''),3000,'overnight note');
+    await p.fill(H+'.sy-bar [data-e="e"]','18:00');await p.press(H+'.sy-bar [data-e="e"]','Enter');
+    await until(p,async()=>!/ertesi gün/.test(await sh(p,'.sy-low')||''),3000,'note gone');await p.ctx.close();
+  });
   await test('Reliability: settings stay open across repeated edits in Saydam and Bozkır',async()=>{
     const p=await open();try{for(const theme of ['saydam','bozkir','bozkira']){await p.evaluate(theme=>{window.__mesai.state().S.ui.theme=theme;window.__mesai.poke();},theme);await settings(p);for(const w of ['44','46','45']){await set(p,'W',w);assert.ok(await p.locator(H+'.set').isVisible());assert.equal((await state(p)).cfg.W,+w);}await p.click(H+'[data-a="dismiss"][data-panel="settings"]');assert.equal(await p.locator(H+'.set').count(),0);}}finally{await p.ctx.close();}
   });

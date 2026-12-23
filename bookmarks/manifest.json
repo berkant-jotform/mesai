@@ -1,13 +1,13 @@
 {
-  "version": "3.6.10",
+  "version": "3.6.11",
   "variants": [
     {
       "id": "all",
       "labelTr": "Tüm temalar",
       "labelEn": "All themes",
       "path": "mesai.js",
-      "bytes": 1388517,
-      "hrefBytes": 1544604,
+      "bytes": 1391194,
+      "hrefBytes": 1548011,
       "assets": [
         "bzWeave",
         "bzArrow",
@@ -58,8 +58,8 @@
       "labelTr": "Saydam",
       "labelEn": "Saydam",
       "path": "bookmarks/saydam.js",
-      "bytes": 442076,
-      "hrefBytes": 597995,
+      "bytes": 444753,
+      "hrefBytes": 601402,
       "assets": [],
       "fonts": []
     },
@@ -68,8 +68,8 @@
       "labelTr": "Çizelge",
       "labelEn": "Timeline",
       "path": "bookmarks/cizelge.js",
-      "bytes": 442077,
-      "hrefBytes": 597996,
+      "bytes": 444754,
+      "hrefBytes": 601403,
       "assets": [],
       "fonts": []
     },
@@ -78,8 +78,8 @@
       "labelTr": "Şövalye",
       "labelEn": "Knight",
       "path": "bookmarks/knight.js",
-      "bytes": 794276,
-      "hrefBytes": 950255,
+      "bytes": 796953,
+      "hrefBytes": 953662,
       "assets": [
         "bar",
         "controlDark",
@@ -104,8 +104,8 @@
       "labelTr": "Sütunlar",
       "labelEn": "Columns",
       "path": "bookmarks/sutunlar.js",
-      "bytes": 442078,
-      "hrefBytes": 597997,
+      "bytes": 444755,
+      "hrefBytes": 601404,
       "assets": [],
       "fonts": []
     },
@@ -114,8 +114,8 @@
       "labelTr": "Göksel saat",
       "labelEn": "Celestial clock",
       "path": "bookmarks/clock.js",
-      "bytes": 774599,
-      "hrefBytes": 930576,
+      "bytes": 777276,
+      "hrefBytes": 933983,
       "assets": [
         "bar",
         "controlDark",
@@ -140,8 +140,8 @@
       "labelTr": "Bozkır · atlı",
       "labelEn": "Steppe · rider",
       "path": "bookmarks/bozkir.js",
-      "bytes": 733997,
-      "hrefBytes": 889952,
+      "bytes": 736674,
+      "hrefBytes": 893359,
       "assets": [
         "bzWeave",
         "bzArrow",
@@ -161,8 +161,8 @@
       "labelTr": "Bozkır · okçu",
       "labelEn": "Steppe · archer",
       "path": "bookmarks/bozkira.js",
-      "bytes": 733998,
-      "hrefBytes": 889953,
+      "bytes": 736675,
+      "hrefBytes": 893360,
       "assets": [
         "bzWeave",
         "bzArrow",

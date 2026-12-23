@@ -170,7 +170,8 @@ function MesaiAdapter(C, doc) {
     if (tr.person === person && tr.context && context !== tr.context && grid === tr.readyGrid &&
       tr.readyRevision === tr.revision) return Object.assign(base, { code: 'loading', period: period });
     var page = paged(scope);
-    var snap = { person: person, name: name, period: period, days: days, events: events, absent: absent, partial: !!(bad || stray || page), paged: page };
+    var ids = uSel ? Array.prototype.filter.call(uSel.options, real).map(function (o) { return o.value; }) : ['me'];
+    var snap = { ids: ids, person: person, name: name, period: period, days: days, events: events, absent: absent, partial: !!(bad || stray || page), paged: page };
     var fp = JSON.stringify(snap);
     if (fp !== tr.fp) { tr.fp = fp; tr.since = Date.now(); return Object.assign(base, { code: 'loading', period: period }); }
     if (Date.now() - tr.since < 450) return Object.assign(base, { code: 'loading', period: period });

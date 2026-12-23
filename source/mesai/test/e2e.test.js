@@ -112,7 +112,7 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
       await checkStrip();
       await exit('15:30');
       assert.equal(await sh(p, '.sy-kum [data-planned-exit]'), '15:30');
-      assert.match(await sh(p, '.plan-warning'), /16:00/);
+      assert.match(await sh(p, '.sy-notes'), /Takım saatin 10:00–16:00/); assert.equal(await sh(p, '.plan-warning'), null);
       assert.equal(await p.evaluate(() => __mesai.state().st.v.ooo), 0);
       await pick(1);
       await exit('18:20');
@@ -644,8 +644,8 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
       const p = await page(Date.UTC(2026, 10, 6, 11, 0), { seed: seedFor({}, { theme: th }) });
       await p.evaluate(d => { portal.setDB(d); portal.open(); }, db); await click(p); await ready(p);
       const txt = await sh(p, '.w');
-      assert.match(txt, /45 saat tamamlanır/, th); assert.match(txt, /12:50/, th);
-      assert.match(txt, /Bugünkü çıkış16:00/, th); assert.match(txt, /9 saate göre −1 sa 30 dk/, th);
+      assert.match(txt, /12:50/, th);
+      assert.match(txt, /Bugünkü çıkış12:50/, th); assert.match(txt, /9 saate göre −4 sa 40 dk/, th);
       await p.ctx.close();
     }
   });
@@ -676,11 +676,11 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
     assert.ok(chips.includes('ya 1 saat OOO alırsam'));
     await p.click(H + '.fup button:has-text("ya 1 saat OOO alırsam")');
     await until(p, async () => /önceki soruya göre/.test(await sh(p, '.ans') || ''), 3000, 'follow-up tag');
-    // Manual plans keep the requested time and show the core-hours warning.
+    // Manual plans keep the requested time and show a quiet team-hours reminder.
     await p.click(H + '[data-a="askClear"]').catch(() => 0);
     await p.click(H + '.tr[data-v="2"]'); await p.fill(H + '.ed [data-e="e"]', '15:00'); await p.press(H + '.ed [data-e="e"]', 'Enter');
     assert.equal(await sh(p, '[data-planned-exit]'), '15:00');
-    assert.match(await sh(p, '.plan-warning'), /16:00/);
+    assert.match(await sh(p, '.ed'), /Takım saatin 10:00–16:00/);
     await p.ctx.close();
   });
   await test('warnings: forgotten exit and past-midnight work show a pill and a guidance note; portal lag hint', async () => {
@@ -827,7 +827,7 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
       assert.equal(await output.count(),0);
       await input.fill('15:00');
       assert.deepEqual(await output.allTextContents(), ['15:00','21:19']);
-      assert.match(await panel.locator('.note').textContent(), /Zorunlu saatten önce çıkış/);
+      assert.match(await panel.locator('.note').textContent(), /Takım saatinden önce çıkış/);
       await panel.locator('[data-a=revMode][data-v=in]').click();
       await panel.locator('[data-e=rd2]').selectOption('4');
       await panel.locator('[data-e=rt2]').fill('04:00');
@@ -1063,8 +1063,13 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
     await p.click(H + '.sy-bar [data-a="type"][data-v="izin"]');
     await until(p, async () => (await view(p)).rows[2].type === 'izin', 3000, 'izin');
     assert.ok(await p.evaluate(() => document.getElementById('mesai-host').shadowRoot.querySelector('.sy-bar [data-e="s"]').disabled), 'leave day: times locked');
+    await p.click(H + '.sy-day[data-v="4"]'); await p.fill(H + '.sy-bar [data-e="e"]', '17:15'); await p.press(H + '.sy-bar [data-e="e"]', 'Enter');
+    await until(p, async () => clk((await view(p)).rows[4].end) === '17:15', 3000, 'friday planned');
     await p.click(H + '.sy-foot [data-a="wreset"]');
-    await until(p, async () => (await view(p)).rows[2].type === 'ofis', 3000, 'week reset');
+    await until(p, async () => clk((await view(p)).rows[4].end) !== '17:15', 3000, 'plan reset');
+    assert.equal((await view(p)).rows[2].type, 'izin', 'resetting the plan keeps leave');
+    assert.equal(await p.locator(H + '.sy-foot [data-a="wreset"]').count(), 0, 'nothing left to reset');
+    await p.click(H + '.sy-day[data-v="2"]'); await p.click(H + '.sy-bar [data-a="type"][data-v="ofis"]');
     // hourglass: bands select days
     await p.click(H + '.sy-tb [data-a="syv"][data-v="kum"]'); assert.ok(await q('.sy-kum svg .band'), 'hourglass bands');
     await p.click(H + '.sy-kum .band[data-v="0"]'); assert.equal(await p.evaluate(() => window.__mesai.state().st.sel), 0);
@@ -1139,11 +1144,11 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
   const cls = p => p.evaluate(() => document.getElementById('mesai-host').shadowRoot.querySelector('.w').className);
   const box = p => p.evaluate(() => { const r = document.getElementById('mesai-host').shadowRoot.querySelector('.w').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom }; });
 
-  await test('Sor v2: "her gün 10 saat yapsam cuma 8 de geldiğimde kaçta çıkarım" → 16:00 (core) + apply', async () => {
+  await test('Sor v2: "her gün 10 saat yapsam cuma 8 de geldiğimde kaçta çıkarım" → 15:19 + apply', async () => {
     const p = await page(NOV3, { seed: seedFor(HANDOFF, { theme: 'cizelge', ask: true }) }); await p.evaluate(() => portal.open()); await click(p); await ready(p);
     await ask(p, 'her gün 10 saat yapsam cuma 8 de geldiğimde kaçta çıkarım');
     const a = await sh(p, '.ans');
-    assert.match(a, /Cuma 08:00 gelirsen/); assert.match(a, /16:00/); assert.match(a, /Zorunlu saat/); assert.match(a, /Anladığım/);
+    assert.match(a, /Cuma 08:00 gelirsen/); assert.match(a, /15:19/); assert.match(a, /Takım saatin 10:00–16:00/); assert.match(a, /Anladığım/);
     assert.match(a, /Sal · 10 sa 00 dk/); assert.match(a, /Çar · 10 sa 00 dk/); assert.match(a, /Cum · 08:00 giriş/);
     await p.click(H + '[data-a="askApply"]');
     await until(p, async () => { const v = await view(p); return clk(v.rows[2].end) === '19:00'; }, 3000, 'applied 10h Wed');
@@ -1153,7 +1158,7 @@ async function test(name, fn) { if (process.env.ONLY && !name.includes(process.e
     await ask(p, 'kaç saat fazlam var'); assert.match(await sh(p, '.ans'), /\+0:41/);
     await ask(p, 'perşembe 15te çıkmak istiyorum kaçta gelmeliyim');assert.match(await sh(p,'.ans'),/Takım saatin 10:00–16:00/);
     await ask(p, 'if I work 10 hours every day and come in at 8 on Friday when can I leave');
-    assert.match(await sh(p, '.ans'), /16:00/);
+    assert.match(await sh(p, '.ans'), /15:19/);
     await p.ctx.close();
   });
 

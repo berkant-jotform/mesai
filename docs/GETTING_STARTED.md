@@ -24,19 +24,19 @@ Daha küçük bir yer işareti istersen **Kurulumdan önce dene** bölümünde b
 | **9:41** | 9 saat 41 dakika. |
 | **Çalışılan / Plan / İzin-tatil / OOO** | Gerçekleşen süre, gelecek plan, günlük kredi ve çalışılmayan zaman farklı gösterilir. Gelecek plan henüz çalışılmış süre değildir. |
 
-İlk giriş ile son çıkış arasındaki süre sayılır; öğle arası düşülmez. Varsayılan haftalık hedef **45 saat**. **1 saat OOO**, hedefi **46 saate** çıkarır. Tam gün izin veya tatil, günlük hedef kadar sayılır; varsayılanı **9 saat**. Fazla çalışarak başka bir günü kısaltabilirsin; zorunlu saatler yine geçerli.
+İlk giriş ile son çıkış arasındaki süre sayılır; öğle arası düşülmez. Varsayılan haftalık hedef **45 saat**. **1 saat OOO**, hedefi **46 saate** çıkarır. Tam gün izin veya tatil, günlük hedef kadar sayılır; varsayılanı **9 saat**. Fazla çalışarak başka bir günü kısaltabilirsin.
 
 ### Bir günü değiştir
 
 Haftadan günü seç. **Giriş**, **Çıkış** veya **Süre** alanını değiştir; ± düğmeleri küçük adımlarla ayarlar. Saydam’da gün çizgisinden de çıkışı seçebilirsin. İzinli veya tatildeysen günün türünü değiştir. OOO süresini ve biliniyorsa başlangıcını gir.
 
-Çıkışı değiştirince seçtiğin saat büyük görünür. Hemen altında günlük hedefin kaçta dolduğu ve planladığın süre yazar. Haftayı dengelemek için başka bir günün çıkışı değişirse, o saati de aynı yerde görürsün. Üstüne basıp o güne geçebilir veya dengeyi başka bir güne alabilirsin. Zorunlu saate takılan planın yanında uyarı çıkar.
+Çıkışı değiştirince seçtiğin saat büyük görünür. Hemen altında günlük hedefin kaçta dolduğu ve planladığın süre yazar. Haftayı dengelemek için başka bir günün çıkışı değişirse, o saati de aynı yerde görürsün. Üstüne basıp o güne geçebilir veya dengeyi başka bir güne alabilirsin. Planın takım saatlerinin dışına taşarsa küçük bir hatırlatma görünür.
 
-Bu değişiklikler Mesai’deki plana aittir; ARGE’deki resmi kaydı değiştirmez. Günü veya haftalık planı sıfırlamak için ilgili sıfırlama düğmesini kullan.
+Bu değişiklikler Mesai’deki plana aittir; ARGE’deki resmi kaydı değiştirmez. **Günü sıfırla** o günün değişikliklerini siler. **Planı sıfırla** yalnızca planladığın saatleri siler; izin ve OOO kalır.
 
-### Ayarlar ve zorunlu saatler
+### Ayarlar ve takım saatleri
 
-Başlıktaki **Ayarlar**’dan haftalık/günlük hedef, varsayılan giriş, çalışma günleri ve zorunlu saat aralığını değiştir. Varsayılan zorunlu aralık **10:00–16:00**; kendi ekibinin kuralını kullan. Birikmiş fazla saat, bu aralığın dışında çalışma izni vermez. Sor’da “şimdi çıksam?” gibi denemeler istediğin saati aynen hesaplar ve zorunlu saatleri not düşer. OOO kendiliğinden eklenmez; ekleme gerektiren bir işlemde onayın istenir.
+Başlıktaki **Ayarlar**’dan haftalık/günlük hedef, varsayılan giriş, çalışma günleri ve takım saatlerini değiştir. Varsayılan aralık **10:00–16:00**; kendi ekibinin kuralını kullan. Bu aralık bir hatırlatmadır; planını değiştirmez. Çalışma günü olmayan günlerdeki saatler görünür ama hedefe sayılmaz. Sor’da “şimdi çıksam?” gibi denemeler istediğin saati aynen hesaplar ve takım saatlerini not düşer. OOO kendiliğinden eklenmez; ekleme gerektiren bir işlemde onayın istenir.
 
 ### Sor ve Ters hesap
 
@@ -91,19 +91,19 @@ For a smaller bookmark, choose a theme in **Try before installing**. The bookmar
 | **9:41** | Nine hours and 41 minutes. |
 | **Worked / Plan / Leave-holiday / OOO** | Actual time, future plans, day credits and non-working time have different markings. A future plan is not time already worked. |
 
-Hours run from first entry to last exit, including lunch gaps. The weekly target defaults to **45 hours**; **1 hour of OOO** makes it **46**. A full leave/holiday day counts as the daily target, **nine hours** by default. Extra time can shorten another day, subject to core hours.
+Hours run from first entry to last exit, including lunch gaps. The weekly target defaults to **45 hours**; **1 hour of OOO** makes it **46**. A full leave/holiday day counts as the daily target, **nine hours** by default. Extra time can shorten another day.
 
 ### Change a day
 
 Select a day, then edit **In**, **Out** or **Length**. The ± buttons make small changes; Liquid glass also lets you set departure on the day line. Choose Leave/Holiday for the day’s type, and enter OOO duration and start time if known.
 
-When you change an exit, the large time shows the selected day’s planned departure. Below it you can see when the daily target is reached and how long you’ve planned to work. If another day picks up the difference, tap its suggested exit to open that day, or choose a different day for the balance. Plans outside core hours show a warning.
+When you change an exit, the large time shows the selected day’s planned departure. Below it you can see when the daily target is reached and how long you’ve planned to work. If another day picks up the difference, tap its suggested exit to open that day, or choose a different day for the balance. Plans outside team hours show a small reminder.
 
-These changes affect your Mesai plan, not the official ARGE records. Use the day or plan reset control to clear the corresponding changes.
+These changes affect your Mesai plan, not the official ARGE records. The day reset clears that day’s changes. The plan reset clears planned times only; leave and OOO stay.
 
-### Settings and core hours
+### Settings and team hours
 
-Open **Settings** to change weekly/daily targets, default arrival, workdays and the core-hours window. It defaults to **10:00–16:00**; use your team’s rule. Banked hours do not remove that requirement. Ask requests approval before adding OOO needed for a plan outside core hours.
+Open **Settings** to change weekly/daily targets, default arrival, workdays and team hours. It defaults to **10:00–16:00**; use your team’s rule. They are a reminder and never change your plan. Hours on days that are not workdays are shown but do not count. Ask requests approval before adding OOO needed for a plan outside team hours.
 
 ### Ask and Reverse
 
@@ -157,7 +157,7 @@ Güncellerken eski Mesai’nin açık olduğu portal sekmelerini de yenile. Eski
 Araçtaki **Mesai v…** bağlantısına tıkla. Kurulum sayfası **Güncelleme** ile açılır;
 kullandığın paket ve görünüm seçili gelir. Mesai düğmesini yeniden çubuğa sürükle
 ve eski yer işaretini kaldır. Bu işlem kayıtları silmez: tema, dil, saat hedefleri,
-zorunlu saatler, planlar ve OOO aynı tarayıcıdaki aynı ARGE adresinde kalır.
+takım saatleri, planlar ve OOO aynı tarayıcıdaki aynı ARGE adresinde kalır.
 
 Önizlemede başka bir temayı denemek güncellenecek paketi değiştirmez. Farklı
 paket kurmak istersen **İlk kurulum** veya **Bir Tema** bölümünü kullanabilirsin;

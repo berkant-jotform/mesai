@@ -152,21 +152,21 @@ ok('overtime earlier in the week brings Friday earlier', () => {
   const d = ex(); d.days['2026-11-02'] = day('02.11.2026', '08:00', '19:00', 660);
   assert.equal(clk(C.week(d, NOW, {}, exStore(), 0).rows[4].end), '17:00');
 });
-ok('weekly threshold before 16:00 still holds Friday until 16:00', () => {
+ok('weekly threshold before 16:00 frees Friday; team hours stay a reminder', () => {
   const D = k => day(k, '08:00', '19:00', 660);
   const d = data({ days: { '2026-11-02': D('02.11.2026'), '2026-11-03': D('03.11.2026'), '2026-11-04': D('04.11.2026'), '2026-11-05': D('05.11.2026') } });
   const w = C.week(d, U('06.11.2026 07:00'), {}, {}, 0);
   assert.equal(clk(w.hit.t), '10:00');
-  assert.equal(clk(w.rows[4].end), '16:00'); assert.equal(w.rows[4].held, true);
+  assert.equal(clk(w.rows[4].end), '10:00'); assert.ok(w.rows[4].flags.includes('coreEarly'));
 });
-ok('OOO 14:00–16:00 permits leaving at 14:00; 15:00–16:00 does not', () => {
+ok('OOO 14:00–16:00 covers leaving at 14:00; 15:00–16:00 leaves a reminder', () => {
   const D = k => day(k, '08:00', '19:00', 660);
   const d = data({ days: { '2026-11-02': D('02.11.2026'), '2026-11-03': D('03.11.2026'), '2026-11-04': D('04.11.2026'), '2026-11-05': D('05.11.2026') } });
   const now = U('06.11.2026 07:00');
   const full = C.week(d, now, {}, { plan: { '2026-11-06': { e: 840 } }, ooo: { '2026-11-06': { m: 120, s: 840 } } }, 0);
-  assert.equal(clk(full.rows[4].end), '14:00'); assert.ok(!full.rows[4].held);
+  assert.equal(clk(full.rows[4].end), '14:00'); assert.ok(!full.rows[4].flags.includes('coreEarly'));
   const part = C.week(d, now, {}, { plan: { '2026-11-06': { e: 840 } }, ooo: { '2026-11-06': { m: 60, s: 900 } } }, 0);
-  assert.equal(clk(part.rows[4].end), '16:00'); assert.equal(part.rows[4].held, true);
+  assert.equal(clk(part.rows[4].end), '14:00'); assert.ok(part.rows[4].flags.includes('coreEarly'));
 });
 ok('duration-only OOO leaves compliance unknown', () => {
   const w = C.week(ex(), NOW, {}, { plan: { '2026-11-04': { e: 840 } }, ooo: { '2026-11-04': { m: 120 } } }, 0);
@@ -306,7 +306,7 @@ ok('the day the week completes: the goal is the week, not 9 hours', () => {
   const d = data({ events: { '2026-11-02': full('02.11.2026'), '2026-11-03': full('03.11.2026'), '2026-11-04': full('04.11.2026'), '2026-11-05': full('05.11.2026'), '2026-11-06': [ev('06.11.2026 08:30:00', 'G')] } });
   const w = C.week(d, U('06.11.2026 11:00:00'), {}, {}, 0);
   assert.equal(w.goal.week, true); assert.equal(clk(w.goal.t), '12:50'); assert.equal(clk(w.milestone), '17:30');
-  assert.equal(w.today.held, true); assert.equal(clk(w.today.end), '16:00');
+  assert.equal(clk(w.today.end), '12:50'); assert.ok(w.today.flags.includes('coreEarly'));
   // an ordinary Tuesday keeps the 9-hour goal
   const w2 = C.week(ex(), NOW, {}, exStore(), 0); assert.equal(w2.goal.week, false); assert.equal(clk(w2.goal.t), '17:24');
 });
@@ -383,7 +383,7 @@ ok('planning matrix: exact recorded, credited, planned and remaining minutes', (
       const w = C.week(records, NOW, { W: baseline }, store);
       const done = 570 + 269.5; // Mon 08:30–18:00, Tue 09:05:30–13:35, both including breaks.
       const target = baseline * 60 + appointment, wedWork = wedEnd - 495;
-      const friWork = Math.max(960 - 525, target - (570 + 540 + wedWork + 540));
+      const friWork = Math.max(0, target - (570 + 540 + wedWork + 540));
       assert.equal(w.W / MIN, target);
       assert.equal(w.done / MIN, done);
       assert.equal(w.remaining / MIN, target - done);
@@ -439,5 +439,11 @@ ok('clock boundaries: exact entry, same-minute exit and core warnings', () => {
   const w = C.week(ex(), NOW, {}, { plan: { [wed]: { s: 601, e: 959, softCore: true } } });
   assert.equal(w.rows[2].end, U('04.11.2026 15:59'));
   assert.deepEqual(w.rows[2].flags, ['coreStart', 'coreEarly']);
+});
+ok('weekend attendance is shown but never counts, unless it is a chosen workday', () => {
+  const sat = { '2026-11-07': [ev('07.11.2026 11:00:00', 'G'), ev('07.11.2026 13:00:00', 'C')] }, now = U('07.11.2026 14:00');
+  const w = C.week(data({ events: sat }), now, {}, {}, 0);
+  assert.equal(w.rows[5].actual, 2 * H); assert.equal(w.rows[5].earned, 0); assert.equal(w.done, 0);
+  assert.equal(C.week(data({ events: sat }), now, { days: [0, 1, 2, 3, 4, 5] }, {}, 0).done, 2 * H);
 });
 console.log(n + ' core tests passed');
